@@ -54,6 +54,7 @@ class METRA(IOD):
             diayn_include_baseline: bool = False,
             uniform_z: bool = False,
             num_zero_shot_goals: int = 50,
+            tree_prior: bool = False,
             **kwargs,
     ):
         super().__init__(**kwargs)
@@ -113,6 +114,18 @@ class METRA(IOD):
         self.diayn_include_baseline = diayn_include_baseline
         self.uniform_z = uniform_z
         self.num_zero_shot_goals = num_zero_shot_goals
+        self.tree_prior = tree_prior
+
+        if tree_prior:
+            assert self.dim_option == 2
+            assert not self.discrete
+            assert not self.unit_length
+            base_points = np.array([
+                [0.5, 0.5],
+                [0.2, 0.2], [1, 1]
+            ], dtype=np.float32)
+
+            self._tree_points = torch.from_numpy(base_points).to(self.device)  # (K, dim_option)
 
         assert self._trans_optimization_epochs is not None
 
@@ -146,7 +159,11 @@ class METRA(IOD):
         if self.discrete:
             extras = self._generate_option_extras(np.eye(self.dim_option)[np.random.randint(0, self.dim_option, runner._train_args.batch_size)])
         else:
-            if self.uniform_z:
+            if self.tree_prior:
+                K = self._tree_points.shape[0]
+                idx = np.random.randint(0, K, size=runner._train_args.batch_size)
+                random_options = self._tree_points[idx].detach().cpu().numpy()  
+            elif self.uniform_z:
                 random_options = np.random.uniform(low=-1.0, high=1.0, size=(runner._train_args.batch_size, self.dim_option))
             else:
                 random_options = np.random.randn(runner._train_args.batch_size, self.dim_option)
@@ -339,7 +356,7 @@ class METRA(IOD):
         """
         obs = mini_batch['obs']
         next_obs = mini_batch['next_obs']
-
+        ## METRA PATH
         if self.inner:
             cur_z = self.traj_encoder(obs).mean
             next_z = self.traj_encoder(next_obs).mean
@@ -365,6 +382,7 @@ class METRA(IOD):
             if self.discrete:
                 masks = (mini_batch['options'] - mini_batch['options'].mean(dim=1, keepdim=True)) * self.dim_option / (self.dim_option - 1 if self.dim_option != 1 else 1)
                 rewards = (target_z * masks).sum(dim=1)
+            # in pratice this one is used
             else:
                 inner = (target_z * mini_batch['options']).sum(dim=1)
                 rewards = inner
@@ -374,7 +392,7 @@ class METRA(IOD):
                 'cur_z': cur_z,
                 'next_z': next_z,
             })
-
+        ## in pratice this is not used
         elif self.metra_mlp_rep:
             # unneccessary but avoids key errors for now
             cur_z = self.traj_encoder(obs).mean
@@ -396,14 +414,19 @@ class METRA(IOD):
                 else:
                     pairwise_scores = rep @ mini_batch['options'].t()
                 log_sum_exp = torch.logsumexp(pairwise_scores, dim=-1)
-
+        
+        ## DIAYN PATH
         else:
+            ## when using diayn, the trajectory encoder outputs a distribution over skills, one logit per skill
             target_dists = self.traj_encoder(next_obs)
-
+            ## for DIAYN this branch is used
             if self.discrete:
+                ## we basically treat the mean of the distribution as the logits
                 logits = target_dists.mean
+                ## the max takes the skill of each state and finds the log softmax(logits)(k), i.e., \sum log q(z|s)
                 rewards = -torch.nn.functional.cross_entropy(logits, mini_batch['options'].argmax(dim=1), reduction='none')
             else:
+                # if we use this branch for DIAYN then the logits are the log probabilities as outputted by the encoder dist
                 rewards = target_dists.log_prob(mini_batch['options'])
 
             if self.diayn_include_baseline:
@@ -417,6 +440,7 @@ class METRA(IOD):
         mini_batch['rewards'] = rewards
         if self.log_sum_exp:
             mini_batch['log_sum_exp'] = log_sum_exp
+
 
     def _update_loss_te(self, train_store: Dict[str, Any], mini_batch: Dict[str, Any]) -> None:
         """Compute trajectory encoder loss.
@@ -432,7 +456,7 @@ class METRA(IOD):
         obs = mini_batch['obs']
         next_obs = mini_batch['next_obs']
 
-        # Add constraint if using
+        # Add the temporal regularization if using METRA
         if self.dual_reg:
             dual_lam = self.dual_lam.param.exp()
             x = obs
@@ -452,10 +476,13 @@ class METRA(IOD):
 
             if self.self_normalizing:
                 te_obj = rewards
+            ## this isn't usually used in practice
             elif self.log_sum_exp:
                 te_obj = rewards - self.infonce_lam * mini_batch['log_sum_exp']
+            ## this isn't usually used in practice
             elif self.fixed_lam is not None:
                 te_obj = rewards + self.fixed_lam * cst_penalty
+            ## usually this one is used
             else:
                 te_obj = rewards + dual_lam.detach() * cst_penalty
 
@@ -476,7 +503,7 @@ class METRA(IOD):
             'TeObjMean': te_obj.mean(),
             'LossTe': loss_te,
         })
-
+    ## update lambda for METRA regularization
     def _update_loss_dual_lam(self, train_store: Dict[str, Any], mini_batch: Dict[str, Any]) -> None:
         """Compute dual lambda loss.
 
@@ -585,6 +612,24 @@ class METRA(IOD):
         for t_param, param in zip(self.target_te.parameters(), self.traj_encoder.parameters()):
             t_param.data.copy_(t_param.data * (1.0 - self.tau) +
                                 param.data * self.tau)
+    
+    def _add_option_legend(self, ax, options: np.ndarray, colors: np.ndarray, title: str = "Skill (z)", max_items: int = 12):
+        """Add a color→skill legend to a matplotlib Axes."""
+        from matplotlib.patches import Patch
+
+        # Deduplicate identical options to avoid repeated legend rows
+        uniq, idx = np.unique(options, axis=0, return_index=True)
+        # Keep at most max_items to avoid clutter
+        order = np.argsort(idx)[:max_items]
+        uniq = uniq[order]
+        colors = colors[idx[order]]
+
+        labels = []
+        for o in uniq:
+            labels.append("z=" + np.array2string(o, precision=2, separator=",", suppress_small=True))
+
+        handles = [Patch(facecolor=tuple(c[:3]), edgecolor='none', label=lab) for c, lab in zip(colors, labels)]
+        ax.legend(handles=handles, title=title, loc='upper right', framealpha=0.9)
 
     @torch.no_grad()
     def _evaluate_policy(self, runner: OptionLocalRunner) -> None:
@@ -618,7 +663,31 @@ class METRA(IOD):
                 random_option_colors.extend([cm.get_cmap(cmap)(colors[i])[:3]])
             random_option_colors = np.array(random_option_colors)
         else:
-            if self.uniform_z:
+            if self.tree_prior:
+                tree_np = self._tree_points.detach().cpu().numpy()   # (K, dim_option)
+                K = tree_np.shape[0]
+                n = self.num_random_trajectories
+
+                base = n // K
+                rem = n % K
+                counts = np.full(K, base, dtype=int)
+                counts[:rem] += 1  # distribute any remainder to the first 'rem' options
+
+                # Build the options list: [z_0 repeated counts[0], z_1 repeated counts[1], ...]
+                random_options = np.concatenate(
+                    [np.repeat(tree_np[i][None, :], counts[i], axis=0) for i in range(K)],
+                    axis=0
+                )
+
+                # Option colors: one color per tree option, repeated according to its count
+                colors = np.concatenate([np.full(counts[i], i) for i in range(K)])
+                from matplotlib import cm
+                cmap = 'tab10' if K <= 10 else 'tab20'
+                num_evals = len(random_options)
+                random_option_colors = np.array([
+                    cm.get_cmap(cmap)(colors[i])[:3] for i in range(num_evals)
+                ])
+            elif self.uniform_z:
                 random_options = np.random.uniform(low=-1.0, high=1.0, size=(self.num_random_trajectories, self.dim_option))
             else:
                 random_options = np.random.randn(self.num_random_trajectories, self.dim_option)
@@ -639,10 +708,16 @@ class METRA(IOD):
         )
 
         # Visualize trajectories
-        with FigManager(runner, 'TrajPlot_RandomZ') as fm:
-            runner._env.render_trajectories(
-                random_trajectories, random_option_colors, self.eval_plot_axis, fm.ax
-            )
+        # Always dump a 2D path plot for Maze at eval
+        if self.env_name == 'maze':
+            target = runner._env.unwrapped  # bypass wrappers so we definitely reach MazeEnv
+            with FigManager(runner, f'Maze_TrajPlot_Epoch{runner.step_itr}') as fm:
+                target.render_trajectories(
+                    random_trajectories, random_option_colors, self.eval_plot_axis, fm.ax
+                )
+                if getattr(self, "tree_prior", False):
+                    self._add_option_legend(fm.ax, random_options, random_option_colors)
+
 
         data = self.process_samples(random_trajectories)
         last_obs = torch.stack([torch.from_numpy(ob[-1]).to(self.device) for ob in data['obs']])
@@ -669,6 +744,10 @@ class METRA(IOD):
                 fill=True,
                 use_adaptive_axis=True,
             )
+            # use the SAME legend builder as trajectories:
+            if getattr(self, "tree_prior", False) or self.discrete:
+                self._add_option_legend(fm.ax, random_options, random_option_colors, title="Skill (z)")
+
 
         # Evaluate zero-shot goal reaching
         eval_option_metrics = {}
@@ -868,7 +947,8 @@ class METRA(IOD):
             eval_option_metrics.update(goal_metrics)
 
         # Generate and save videos
-        if self.eval_record_video:
+        print("Env name:", self.env_name)
+        if self.eval_record_video and self.env_name != "maze":
             if self.discrete:
                 video_options = np.eye(self.dim_option)
                 video_options = video_options.repeat(self.num_video_repeats, axis=0)

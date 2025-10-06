@@ -14,7 +14,7 @@ class MazeEnv(gym.Env):
         self._state = np.zeros(2)
         return self._state
 
-    def step(self, action):
+    def step(self, action, render=False, **kwargs):
         obsbefore = self._state
         self._cur_step += 1
         self._state = self._state + action

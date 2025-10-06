@@ -160,3 +160,4 @@ MUJOCO_LOG.TXT
 exp
 make_sbatch
 ipynbs
+*.out

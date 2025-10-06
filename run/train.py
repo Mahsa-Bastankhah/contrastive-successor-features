@@ -75,7 +75,13 @@ def make_env(args: argparse.Namespace, max_path_length: int) -> Any:
     Returns:
         Any: specified environmemt to use
     """
-    if args.env == 'half_cheetah':
+    if args.env == 'maze':
+        from envs.maze_env import MazeEnv
+        env = MazeEnv(
+            max_path_length=max_path_length,
+            action_range=0.2,
+        )
+    elif args.env == 'half_cheetah':
         from envs.mujoco.half_cheetah_env import HalfCheetahEnv
         env = HalfCheetahEnv(render_hw=100)
 
@@ -230,7 +236,7 @@ def get_argparser():
 
     # Environment
     parser.add_argument('--max_path_length', type=int, default=200, help="Specifies the maximum number of timesteps of a single rollout.")
-    parser.add_argument('--env', type=str, default='maze', choices=[
+    parser.add_argument('--env', type=str, default='maze', choices=['maze',
         # Exploration & goal reaching environments
         'ant', 'half_cheetah', 'dmc_quadruped', 'dmc_humanoid', 'kitchen', 'robobin_image',
         # Hierarchical control environments
@@ -337,6 +343,8 @@ def get_argparser():
     parser.add_argument('--wdm_diff', type=int, default=1, choices=[0, 1])
     parser.add_argument('--aug', type=int, default=0, choices=[0, 1])
     parser.add_argument('--joint_train', type=int, default=1, choices=[0, 1])
+    ## mahsa's experimental params
+    parser.add_argument('--tree_prior', type=int, default=0, choices=[0, 1])
 
     return parser
 
@@ -469,7 +477,9 @@ def run(ctxt=None):
     # ************************
     # Setup trajectory encoder
     # ************************
+    ## if DIAYN, output logits for each skill. If METRA, output skill embedding (d dimensional)
     output_dim = args.dim_option
+    ## gets the state as the input
     traj_encoder_obs_dim = module_obs_dim
     module_cls, module_kwargs = get_gaussian_module_construction(
         args,
@@ -816,6 +826,7 @@ def run(ctxt=None):
             diayn_include_baseline=args.diayn_include_baseline,
             uniform_z=args.uniform_z,
             num_zero_shot_goals=args.num_zero_shot_goals,
+            tree_prior=args.tree_prior,
         )
         skill_common_args.update(
             inner=args.inner,
