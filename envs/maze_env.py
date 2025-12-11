@@ -1,32 +1,118 @@
 import akro
 import gym
 import numpy as np
+from gym.utils import seeding
 
 
 class MazeEnv(gym.Env):
-    def __init__(self, max_path_length, action_range=0.2):
+    def __init__(
+            self,
+            max_path_length,
+            action_range=0.2,
+            add_noise_dim=False,
+            noise_range=None,
+            noise_distribution='gaussian',
+            noise_std=None,
+            noise_memory=False,
+            noise_memory_std=None,
+    ):
         self.max_path_length = max_path_length
-        self.observation_space = akro.Box(low=-np.inf, high=np.inf, shape=(2,))
-        self.action_space = akro.Box(low=-action_range, high=action_range, shape=(2,))
+        self._noise_enabled = add_noise_dim
+        self._noise_distribution = noise_distribution
+        self._noise_memory = noise_memory
+        self._noise_memory_std = noise_memory_std
+        self._noise_range = None
+        self._noise_low = None
+        self._noise_high = None
+        self._noise_std = None
+        self._current_noise = None
+
+        obs_shape = 3 if self._noise_enabled else 2
+        if self._noise_enabled:
+            if self._noise_distribution not in ('uniform', 'gaussian'):
+                raise ValueError('noise_distribution must be either "uniform" or "gaussian".')
+
+            if self._noise_distribution == 'uniform':
+                self._noise_range = noise_range if noise_range is not None else action_range
+                if self._noise_range is None or self._noise_range <= 0:
+                    raise ValueError('noise_range must be a positive float when add_noise_dim is True with uniform noise.')
+                low = np.array([-np.inf, -np.inf, -self._noise_range], dtype=np.float32)
+                high = np.array([np.inf, np.inf, self._noise_range], dtype=np.float32)
+                self._noise_low = -self._noise_range
+                self._noise_high = self._noise_range
+            else:
+                base_scale = noise_std if noise_std is not None else (noise_range if noise_range is not None else action_range)
+                if base_scale is None or base_scale <= 0:
+                    raise ValueError('noise_std (or noise_range/action_range fallback) must be positive when using gaussian noise.')
+                low = np.array([-np.inf, -np.inf, -np.inf], dtype=np.float32)
+                high = np.array([np.inf, np.inf, np.inf], dtype=np.float32)
+                self._noise_std = float(base_scale)
+        else:
+            low = np.full(obs_shape, -np.inf, dtype=np.float32)
+            high = np.full(obs_shape, np.inf, dtype=np.float32)
+
+        self.observation_space = akro.Box(low=low, high=high, dtype=np.float32)
+        self.action_space = akro.Box(low=-action_range, high=action_range, shape=(2,), dtype=np.float32)
+
+        self.seed()
+        self._last_observation = None
 
     def reset(self):
         self._cur_step = 0
-        self._state = np.zeros(2)
-        return self._state
+        self._state = np.zeros(2, dtype=np.float32)
+        self._current_noise = None
+        observation = self._create_observation(self._state)
+        self._last_observation = observation
+        return observation
 
     def step(self, action, render=False, **kwargs):
-        obsbefore = self._state
+        action = np.asarray(action, dtype=np.float32)
+        state_before = self._state.copy()
+        obsbefore = self._last_observation if self._noise_enabled else state_before.copy()
         self._cur_step += 1
         self._state = self._state + action
-        obsafter = self._state
+        state_after = self._state.copy()
+        obsafter = self._create_observation(state_after)
+        self._last_observation = obsafter
         done = self._cur_step >= self.max_path_length
-        reward = obsafter[0] - obsbefore[0]
-        return self._state, reward, done, {
-            'coordinates': obsbefore,
-            'next_coordinates': obsafter,
+        reward = state_after[0] - state_before[0]
+        return obsafter, reward, done, {
+            'coordinates': state_before,
+            'next_coordinates': state_after,
             'ori_obs': obsbefore,
             'next_ori_obs': obsafter,
         }
+
+    def seed(self, seed=None):
+        self._np_random, seed = seeding.np_random(seed)
+        return [seed]
+
+    def _create_observation(self, state):
+        if not self._noise_enabled:
+            return state.astype(np.float32)
+        
+        if self._noise_memory:
+            # Memory mode: noise = previous_noise + small_perturbation
+            if self._current_noise is None:
+                # Initialize noise on first call (reset)
+                if self._noise_distribution == 'uniform':
+                    self._current_noise = self._np_random.uniform(self._noise_low, self._noise_high)
+                else:
+                    self._current_noise = self._np_random.normal(loc=0.0, scale=self._noise_std)
+            else:
+                # Add small perturbation to existing noise
+                perturbation_scale = self._noise_memory_std if self._noise_memory_std is not None else (self._noise_std * 0.1 if self._noise_std else 0.1)
+                perturbation = self._np_random.normal(loc=0.0, scale=perturbation_scale)
+                self._current_noise += perturbation
+            noise = self._current_noise
+        else:
+            # Memoryless mode: sample fresh noise each step
+            if self._noise_distribution == 'uniform':
+                noise = self._np_random.uniform(self._noise_low, self._noise_high)
+            else:
+                noise = self._np_random.normal(loc=0.0, scale=self._noise_std)
+        
+        return np.concatenate([state.astype(np.float32), np.array([noise], dtype=np.float32)])
 
     def plot_trajectories(self, trajectories, colors, plot_axis, ax):
         rmin, rmax = None, None

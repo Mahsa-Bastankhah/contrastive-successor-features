@@ -1,0 +1,369 @@
+"""Evaluation metrics for skill learning algorithms.
+TODO: change this to save the results in some csv files so that later on i can easily use these rewsults.
+This module contains functions to compute and report various evaluation metrics
+during training, including action statistics per skill.
+"""
+
+import numpy as np
+from typing import Dict, List, Any
+from dowel import tabular
+
+
+
+
+def report_representation_clustering(
+    trajectories: List[Dict[str, np.ndarray]],
+    traj_encoder,
+    device,
+    algo: str,
+    num_skills: int,
+    epoch: int
+) -> Dict[str, Any]:
+    """Report in-cluster vs out-cluster variance of state representations.
+    
+    For METRA, computes the variance of representations (phi) for states within
+    the same trajectory vs states from different trajectories. Each trajectory
+    corresponds to one skill execution.
+    
+    Args:
+        trajectories: List of trajectory dictionaries containing 'observations'
+        traj_encoder: The trajectory encoder network (phi)
+        device: torch device
+        algo: Algorithm name (only runs for 'metra')
+        num_skills: Number of skills/options (unused, kept for compatibility)
+        epoch: Current training epoch
+        
+    Returns:
+        Dictionary containing clustering metrics for logging
+    """
+    if algo != 'metra':
+        return {}
+    
+    import torch
+    
+
+    # Extract skill for each trajectory
+    trajectory_skills = []
+    if 'agent_infos' in trajectories[0] and 'option' in trajectories[0]['agent_infos']:
+
+        for traj in trajectories:
+            skill = traj['agent_infos']['option'][0]  # Get skill from first timestep
+            trajectory_skills.append(tuple(skill) if hasattr(skill, '__iter__') else skill)
+        
+        # Count unique skills
+        from collections import Counter
+        skill_counts = Counter(trajectory_skills)
+        
+    else:
+        print(f"[DEBUG] Warning: No option info found in agent_infos")
+    
+    # Compute representations for each trajectory
+    traj_representations = []
+    
+    for traj in trajectories:
+        observations = traj['observations']  # Shape: (path_length, obs_dim)
+        
+        # Compute representations for all states in this trajectory
+        with torch.no_grad():
+            obs_tensor = torch.from_numpy(observations).float().to(device)
+            phi = traj_encoder(obs_tensor).mean  # Shape: (path_length, phi_dim)
+            phi_np = phi.detach().cpu().numpy()
+            traj_representations.append(phi_np)
+    
+    
+    
+    # Compute in-cluster variances (within same trajectory/skill)
+    in_cluster_variances = []
+    in_cluster_variances_per_dim = []  # Store per-dimension variances
+    for reps in traj_representations:
+        if len(reps) > 1:
+            # Variance of representations within this trajectory
+            var_per_dim = np.var(reps, axis=0)
+            avg_variance = np.mean(var_per_dim)
+            in_cluster_variances.append(avg_variance)
+            in_cluster_variances_per_dim.append(var_per_dim)
+    
+    # Compute out-cluster variances (between different trajectories/skills)
+    out_cluster_variances = []
+    out_cluster_variances_per_dim = []  # Store per-dimension variances
+    
+    for i in range(len(traj_representations)):
+        for j in range(i+1, len(traj_representations)):
+            # Sample equal number of states from each trajectory
+            reps_i = traj_representations[i]
+            reps_j = traj_representations[j]
+            
+            n_samples = min(len(reps_i), len(reps_j), 100)  # Limit for efficiency
+            if n_samples > 0:
+                sampled_i = reps_i[np.random.choice(len(reps_i), n_samples, replace=False)]
+                sampled_j = reps_j[np.random.choice(len(reps_j), n_samples, replace=False)]
+                
+                # Combine and compute variance
+                combined = np.concatenate([sampled_i, sampled_j], axis=0)
+                var_per_dim = np.var(combined, axis=0)
+                avg_variance = np.mean(var_per_dim)
+                out_cluster_variances.append(avg_variance)
+                out_cluster_variances_per_dim.append(var_per_dim)
+    
+    results = {}
+    
+    if len(in_cluster_variances) > 0:
+        mean_in_cluster = np.mean(in_cluster_variances)
+        results['RepresentationInClusterVariance'] = mean_in_cluster
+        tabular.record('Eval/RepresentationInClusterVariance', mean_in_cluster)
+    else:
+        mean_in_cluster = 0.0
+    
+    if len(out_cluster_variances) > 0:
+        mean_out_cluster = np.mean(out_cluster_variances)
+        results['RepresentationOutClusterVariance'] = mean_out_cluster
+        tabular.record('Eval/RepresentationOutClusterVariance', mean_out_cluster)
+    else:
+        mean_out_cluster = 0.0
+    
+    if mean_out_cluster > 0:
+        variance_ratio = mean_in_cluster / mean_out_cluster
+        results['RepresentationVarianceRatio'] = variance_ratio
+        tabular.record('Eval/RepresentationVarianceRatio', variance_ratio)
+    else:
+        variance_ratio = 0.0
+    
+    # Compute per-dimension statistics
+    if len(in_cluster_variances_per_dim) > 0 and len(out_cluster_variances_per_dim) > 0:
+        mean_in_per_dim = np.mean(in_cluster_variances_per_dim, axis=0)
+        mean_out_per_dim = np.mean(out_cluster_variances_per_dim, axis=0)
+        ratio_per_dim = mean_in_per_dim / (mean_out_per_dim + 1e-10)
+    else:
+        mean_in_per_dim = None
+        mean_out_per_dim = None
+        ratio_per_dim = None
+    
+    print(f"\n[Epoch {epoch}] Representation Clustering Statistics:")
+    print("=" * 80)
+    print(f"  In-Cluster Variance (same skill):      {mean_in_cluster:.6f}")
+    print(f"  Out-Cluster Variance (different skills): {mean_out_cluster:.6f}")
+    print(f"  Variance Ratio (in/out):                {variance_ratio:.6f}")
+    print("  (Lower ratio = better clustering, states from same skill more similar)")
+    
+    if ratio_per_dim is not None:
+        print(f"\n  Per-dimension variances (showing first 10 dims):")
+        num_dims_to_show = min(10, len(ratio_per_dim))
+        for dim in range(num_dims_to_show):
+            print(f"    Dim {dim:2d}: In={mean_in_per_dim[dim]:8.2f}, Out={mean_out_per_dim[dim]:8.2f}, Ratio={ratio_per_dim[dim]:.4f}")
+        if len(ratio_per_dim) > num_dims_to_show:
+            print(f"    ... ({len(ratio_per_dim) - num_dims_to_show} more dimensions)")
+    
+    print("=" * 80 + "\n")
+    
+    return results
+
+
+def report_noise_dimension_invariance(
+    traj_encoder,
+    device,
+    env_name: str,
+    epoch: int,
+    num_samples: int = 10,
+    num_varied: int = 10,
+    coord_range: float = 20.0
+) -> Dict[str, Any]:
+    """Analyze encoder sensitivity to each input dimension.
+    
+    Tests three scenarios:
+    1. Fix (x,y), vary z - tests if encoder is invariant to z
+    2. Fix (y,z), vary x - tests encoder sensitivity to x  
+    3. Fix (x,z), vary y - tests encoder sensitivity to y
+    
+    Args:
+        traj_encoder: The trajectory encoder network (phi)
+        device: torch device
+        env_name: Name of the environment
+        epoch: Current training epoch
+        num_samples: Number of fixed coordinate pairs to sample
+        num_varied: Number of variations per fixed pair
+        coord_range: Range for coordinate sampling
+        
+    Returns:
+        Dictionary containing dimension sensitivity metrics
+    """
+    if env_name not in ['maze', 'maze_memoryless', 'maze_controlable_z']:
+        return {}
+    
+    import torch
+    
+    results = {}
+    
+    # ========== Test 1: Fix (x,y), vary z ==========
+    print(f"\n[Epoch {epoch}] Dimension Sensitivity Analysis:")
+    print("=" * 80)
+    
+    xy_fixed = np.random.uniform(-coord_range, coord_range, size=(num_samples, 2))
+    z_variance_per_xy = []
+    
+    for x, y in xy_fixed:
+        z_values = np.random.uniform(-coord_range, coord_range, size=num_varied)
+        reps = []
+        
+        for z in z_values:
+            state = np.array([x, y, z], dtype=np.float32)
+            with torch.no_grad():
+                state_tensor = torch.from_numpy(state).unsqueeze(0).to(device)
+                phi = traj_encoder(state_tensor).mean
+                phi_np = phi.detach().cpu().numpy()[0]
+            reps.append(phi_np)
+        
+        reps = np.array(reps)
+        cov_matrix = np.cov(reps.T)
+        trace = np.trace(cov_matrix)
+        z_variance_per_xy.append(trace)
+    
+    avg_variance_vary_z = np.mean(z_variance_per_xy)
+    
+    # ========== Test 2: Fix (y,z), vary x ==========
+    yz_fixed = np.random.uniform(-coord_range, coord_range, size=(num_samples, 2))
+    x_variance_per_yz = []
+    
+    for y, z in yz_fixed:
+        x_values = np.random.uniform(-coord_range, coord_range, size=num_varied)
+        reps = []
+        
+        for x in x_values:
+            state = np.array([x, y, z], dtype=np.float32)
+            with torch.no_grad():
+                state_tensor = torch.from_numpy(state).unsqueeze(0).to(device)
+                phi = traj_encoder(state_tensor).mean
+                phi_np = phi.detach().cpu().numpy()[0]
+            reps.append(phi_np)
+        
+        reps = np.array(reps)
+        cov_matrix = np.cov(reps.T)
+        trace = np.trace(cov_matrix)
+        x_variance_per_yz.append(trace)
+    
+    avg_variance_vary_x = np.mean(x_variance_per_yz)
+    
+    # ========== Test 3: Fix (x,z), vary y ==========
+    xz_fixed = np.random.uniform(-coord_range, coord_range, size=(num_samples, 2))
+    y_variance_per_xz = []
+    
+    for x, z in xz_fixed:
+        y_values = np.random.uniform(-coord_range, coord_range, size=num_varied)
+        reps = []
+        
+        for y in y_values:
+            state = np.array([x, y, z], dtype=np.float32)
+            with torch.no_grad():
+                state_tensor = torch.from_numpy(state).unsqueeze(0).to(device)
+                phi = traj_encoder(state_tensor).mean
+                phi_np = phi.detach().cpu().numpy()[0]
+            reps.append(phi_np)
+        
+        reps = np.array(reps)
+        cov_matrix = np.cov(reps.T)
+        trace = np.trace(cov_matrix)
+        y_variance_per_xz.append(trace)
+    
+    avg_variance_vary_y = np.mean(y_variance_per_xz)
+    
+    # Store results
+    results['VarianceVaryZ'] = avg_variance_vary_z
+    results['VarianceVaryX'] = avg_variance_vary_x
+    results['VarianceVaryY'] = avg_variance_vary_y
+    
+    tabular.record('Eval/VarianceVaryZ', avg_variance_vary_z)
+    tabular.record('Eval/VarianceVaryX', avg_variance_vary_x)
+    tabular.record('Eval/VarianceVaryY', avg_variance_vary_y)
+    
+    # Print results
+    print(f"  Sampled {num_samples} fixed coordinate pairs with {num_varied} variations each")
+    print()
+    print(f"  Variance when varying Z (fixed x,y): {avg_variance_vary_z:.6f}")
+    print(f"  Variance when varying X (fixed y,z): {avg_variance_vary_x:.6f}")
+    print(f"  Variance when varying Y (fixed x,z): {avg_variance_vary_y:.6f}")
+    print()
+    
+    # Compute ratios
+    if avg_variance_vary_x > 0:
+        ratio_z_to_x = avg_variance_vary_z / avg_variance_vary_x
+        print(f"  Ratio Z/X: {ratio_z_to_x:.6f}  (lower = encoder more invariant to Z than X)")
+        results['RatioZtoX'] = ratio_z_to_x
+        tabular.record('Eval/RatioZtoX', ratio_z_to_x)
+    
+    if avg_variance_vary_y > 0:
+        ratio_z_to_y = avg_variance_vary_z / avg_variance_vary_y
+        print(f"  Ratio Z/Y: {ratio_z_to_y:.6f}  (lower = encoder more invariant to Z than Y)")
+        results['RatioZtoY'] = ratio_z_to_y
+        tabular.record('Eval/RatioZtoY', ratio_z_to_y)
+    
+    print()
+    print("  Interpretation:")
+    print("  - Low variance when varying Z = encoder is invariant to noise dimension")
+    print("  - High variance when varying X,Y = encoder is sensitive to position")
+    print("  - Ideal: Variance(Z) << Variance(X) and Variance(Z) << Variance(Y)")
+    print("=" * 80 + "\n")
+    
+    return results
+
+
+def plot_z_actions_over_time(
+    trajectories: List[Dict[str, np.ndarray]],
+    skill_colors: np.ndarray,
+    epoch: int,
+    save_dir: str,
+    env_name: str = None
+) -> None:
+    """Plot z-dimension actions over time for each trajectory.
+    
+    Creates a plot showing action[2] (z-dimension) across timesteps for all trajectories,
+    with different colors for different skills.
+    
+    Args:
+        trajectories: List of trajectory dictionaries containing 'actions'
+        skill_colors: Array of RGB colors for each trajectory (shape: [n_trajs, 3])
+        epoch: Current training epoch number
+        save_dir: Directory to save the plot
+        env_name: Name of the environment (only plots if contains 'maze_controlable_z')
+    """
+    # Only plot for maze_controlable_z environment
+    if env_name is None or 'maze_controlable_z' not in env_name:
+        return
+    
+    import matplotlib.pyplot as plt
+    import os
+    
+    print(f"\n[Epoch {epoch}] Plotting Z Actions Over Time...")
+    
+    fig, ax = plt.subplots(figsize=(12, 6))
+    
+    # Plot each trajectory
+    for i, (traj, color) in enumerate(zip(trajectories, skill_colors)):
+        actions = traj['actions']  # Shape: [timesteps, action_dim]
+        
+        # Extract z actions (action[2])
+        z_actions = actions[:, 2]
+        timesteps = np.arange(len(z_actions))
+        
+        # Plot this trajectory
+        ax.plot(timesteps, z_actions, color=color, alpha=0.6, linewidth=1.5)
+    
+    # Formatting
+    ax.set_xlabel('Timestep', fontsize=12)
+    ax.set_ylabel('Z Action (action[2])', fontsize=12)
+    ax.set_title(f'Z-Dimension Actions Over Time (Epoch {epoch})\nEach line = one trajectory, color = skill', fontsize=13)
+    ax.grid(True, alpha=0.3)
+    ax.axhline(y=0, color='black', linestyle='--', linewidth=0.5, alpha=0.5)
+    
+    # Add horizontal lines at ±1 to show tanh bounds
+    ax.axhline(y=1, color='red', linestyle='--', linewidth=1, alpha=0.5, label='TanhNormal bounds (±1)')
+    ax.axhline(y=-1, color='red', linestyle='--', linewidth=1, alpha=0.5)
+    ax.legend(loc='upper right')
+    
+    plt.tight_layout()
+    
+    # Save the plot
+    os.makedirs(save_dir, exist_ok=True)
+    plot_path = os.path.join(save_dir, f'z_actions_over_time_epoch{epoch}.png')
+    plt.savefig(plot_path, dpi=150, bbox_inches='tight')
+    plt.close()
+    
+    print(f"  Saved z-action plot to: {plot_path}")

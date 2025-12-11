@@ -161,3 +161,6 @@ exp
 make_sbatch
 ipynbs
 *.out
+
+/images
+*.png

@@ -100,6 +100,19 @@ class PolicyEx(StochasticPolicy):
                 pre_tanh_values, actions = dist.rsample_with_pre_tanh_value()
                 log_probs = dist.log_prob(actions, pre_tanh_values)
                 actions = actions.detach().cpu().numpy()
+                
+                # DEBUG: Print action range to verify TanhNormal constraint
+                #if np.random.rand() < 0.01:  # Print 1% of the time to avoid spam
+                    # print(f"\n[POLICY DEBUG] TanhNormal output:")
+                    # print(f"  Actions shape: {actions.shape}")
+                    # print(f"  Action[0] min/max: [{actions[:, 0].min():.6f}, {actions[:, 0].max():.6f}]")
+                    # if actions.shape[1] > 1:
+                    #     print(f"  Action[1] min/max: [{actions[:, 1].min():.6f}, {actions[:, 1].max():.6f}]")
+                    # if actions.shape[1] > 2:
+                    #     print(f"  Action[2] min/max: [{actions[:, 2].min():.6f}, {actions[:, 2].max():.6f}]")
+                    # print(f"  Overall min: {actions.min():.6f}, max: {actions.max():.6f}")
+                    # print(f"  Expected range: [-1, 1] due to tanh()")
+                
                 infos = {
                     k: v.detach().cpu().numpy()
                     for (k, v) in info.items()

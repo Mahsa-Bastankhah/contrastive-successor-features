@@ -80,6 +80,20 @@ def make_env(args: argparse.Namespace, max_path_length: int) -> Any:
         env = MazeEnv(
             max_path_length=max_path_length,
             action_range=0.2,
+            add_noise_dim=bool(args.maze_add_noise_dim),
+            noise_range=args.maze_noise_range,
+            noise_distribution=args.maze_noise_distribution,
+            noise_std=args.maze_noise_std,
+            noise_memory=bool(args.maze_noise_memory),
+            noise_memory_std=args.maze_noise_memory_std,
+        )
+    elif args.env == 'maze_controlable_z':
+        from envs.maze_controlable_z_env import MazeControlableZEnv
+        env = MazeControlableZEnv(
+            max_path_length=max_path_length,
+            action_range=0.2,
+            action_range_z=args.maze_controlable_z_action_range_z,
+            z_has_memory=bool(args.maze_controlable_z_has_memory),
         )
     elif args.env == 'half_cheetah':
         from envs.mujoco.half_cheetah_env import HalfCheetahEnv
@@ -236,12 +250,21 @@ def get_argparser():
 
     # Environment
     parser.add_argument('--max_path_length', type=int, default=200, help="Specifies the maximum number of timesteps of a single rollout.")
-    parser.add_argument('--env', type=str, default='maze', choices=['maze',
+    parser.add_argument('--env', type=str, default='maze', choices=['maze', 'maze_controlable_z',
         # Exploration & goal reaching environments
         'ant', 'half_cheetah', 'dmc_quadruped', 'dmc_humanoid', 'kitchen', 'robobin_image',
         # Hierarchical control environments
         'ant_nav_prime', 'half_cheetah_hurdle', 'half_cheetah_goal', 'dmc_quadruped_goal', 'dmc_humanoid_goal'
     ])
+    parser.add_argument('--maze_add_noise_dim', type=int, default=0, choices=[0, 1], help='Set to 1 to append the random noise observation dimension in MazeEnv.')
+    parser.add_argument('--maze_noise_range', type=float, default=None, help='Optional range for the MazeEnv noise dimension; defaults to the action range when omitted (uniform noise only).')
+    parser.add_argument('--maze_noise_distribution', type=str, default='gaussian', choices=['uniform', 'gaussian'], help='Distribution to sample the MazeEnv noise dimension from.')
+    parser.add_argument('--maze_noise_std', type=float, default=20.0, help='Standard deviation for gaussian Maze noise. Falls back to maze_noise_range or action_range if set to None.')
+    parser.add_argument('--maze_noise_memory', type=int, default=1, choices=[0, 1], help='Set to 1 to make noise dimension persistent (TV mode): each step adds small perturbation to previous noise.')
+    parser.add_argument('--maze_noise_memory_std', type=float, default=None, help='Standard deviation for noise perturbations when using memory mode. Defaults to 10%% of maze_noise_std if unset.')
+    # these two only for the maze_controlable_z env, they control the z action range and the memory behavior
+    parser.add_argument('--maze_controlable_z_action_range_z', type=float, default=20.0, help='Action range for z dimension in maze_memoryless. Default 20.0 for memoryless mode, use 0.2 with z_has_memory for standard 3D maze.')
+    parser.add_argument('--maze_controlable_z_has_memory', type=int, default=0, choices=[0, 1], help='Set to 1 to make z accumulate like x,y in maze_memoryless (standard 3D maze). Default 0 keeps z memoryless.')
 
     # Training
     parser.add_argument('--use_gpu', type=int, default=1, choices=[0, 1])
@@ -473,6 +496,16 @@ def run(ctxt=None):
 
     policy_kwargs['module'] = policy_module
     option_policy = PolicyEx(**policy_kwargs)
+    
+    # DEBUG: Print action space info
+    print("\n" + "=" * 80)
+    print("ACTION SPACE CONFIGURATION:")
+    print("=" * 80)
+    print(f"Environment action_space bounds: {env.spec.action_space.low} to {env.spec.action_space.high}")
+    print(f"Action dimension: {action_dim}")
+    print(f"Policy type: TanhNormal (outputs in [-1, 1] regardless of action_space bounds)")
+    print(f"Note: TanhNormal applies tanh() to Gaussian samples, constraining to (-1, 1)")
+    print("=" * 80 + "\n")
 
     # ************************
     # Setup trajectory encoder
