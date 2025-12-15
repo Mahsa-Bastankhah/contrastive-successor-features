@@ -109,10 +109,10 @@ class MazeControlableZEnv(gym.Env):
             self._state[2] = action[2] 
             self._state[2] = np.clip(self._state[2], -self.action_range_z, self.action_range_z)
             
-            if self._cur_step % 100 == 0:
-                print(f" a_0 : {action[0]:.6f}")
-                print(f" a_1 : {action[1]:.6f}")
-                print(f" a_2 : {action[2]:.6f}")
+            # if self._cur_step % 100 == 0:
+            #     print(f" a_0 : {action[0]:.6f}")
+            #     print(f" a_1 : {action[1]:.6f}")
+            #     print(f" a_2 : {action[2]:.6f}")
 
         
         # Store state after action

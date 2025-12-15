@@ -10,14 +10,20 @@ class MazeEnv(gym.Env):
             max_path_length,
             action_range=0.2,
             add_noise_dim=False,
+            num_noise_dims=1,
             noise_range=None,
             noise_distribution='gaussian',
             noise_std=None,
             noise_memory=False,
             noise_memory_std=None,
+            goal_reward=True,
+            goal_position=None,
     ):
         self.max_path_length = max_path_length
         self._noise_enabled = add_noise_dim
+        self._num_noise_dims = num_noise_dims if add_noise_dim else 0
+        self._goal_reward = goal_reward
+        self._goal_position = np.array(goal_position if goal_position is not None else [10.0, 10.0], dtype=np.float32)
         self._noise_distribution = noise_distribution
         self._noise_memory = noise_memory
         self._noise_memory_std = noise_memory_std
@@ -27,7 +33,7 @@ class MazeEnv(gym.Env):
         self._noise_std = None
         self._current_noise = None
 
-        obs_shape = 3 if self._noise_enabled else 2
+        obs_shape = 2 + self._num_noise_dims
         if self._noise_enabled:
             if self._noise_distribution not in ('uniform', 'gaussian'):
                 raise ValueError('noise_distribution must be either "uniform" or "gaussian".')
@@ -36,16 +42,16 @@ class MazeEnv(gym.Env):
                 self._noise_range = noise_range if noise_range is not None else action_range
                 if self._noise_range is None or self._noise_range <= 0:
                     raise ValueError('noise_range must be a positive float when add_noise_dim is True with uniform noise.')
-                low = np.array([-np.inf, -np.inf, -self._noise_range], dtype=np.float32)
-                high = np.array([np.inf, np.inf, self._noise_range], dtype=np.float32)
+                low = np.array([-np.inf, -np.inf] + [-self._noise_range] * self._num_noise_dims, dtype=np.float32)
+                high = np.array([np.inf, np.inf] + [self._noise_range] * self._num_noise_dims, dtype=np.float32)
                 self._noise_low = -self._noise_range
                 self._noise_high = self._noise_range
             else:
                 base_scale = noise_std if noise_std is not None else (noise_range if noise_range is not None else action_range)
                 if base_scale is None or base_scale <= 0:
                     raise ValueError('noise_std (or noise_range/action_range fallback) must be positive when using gaussian noise.')
-                low = np.array([-np.inf, -np.inf, -np.inf], dtype=np.float32)
-                high = np.array([np.inf, np.inf, np.inf], dtype=np.float32)
+                low = np.array([-np.inf, -np.inf] + [-np.inf] * self._num_noise_dims, dtype=np.float32)
+                high = np.array([np.inf, np.inf] + [np.inf] * self._num_noise_dims, dtype=np.float32)
                 self._noise_std = float(base_scale)
         else:
             low = np.full(obs_shape, -np.inf, dtype=np.float32)
@@ -75,7 +81,16 @@ class MazeEnv(gym.Env):
         obsafter = self._create_observation(state_after)
         self._last_observation = obsafter
         done = self._cur_step >= self.max_path_length
-        reward = state_after[0] - state_before[0]
+        
+        # Compute reward based on mode
+        if self._goal_reward:
+            # Goal-based reward: 1 / euclidean distance to goal
+            distance = np.linalg.norm(state_after - self._goal_position)
+            reward = 10.0 / (distance + 1e-5)  # Add small epsilon to avoid division by zero
+        else:
+            # Original reward: x-axis movement
+            reward = state_after[0] - state_before[0]
+        
         return obsafter, reward, done, {
             'coordinates': state_before,
             'next_coordinates': state_after,
@@ -91,28 +106,36 @@ class MazeEnv(gym.Env):
         if not self._noise_enabled:
             return state.astype(np.float32)
         
-        if self._noise_memory:
-            # Memory mode: noise = previous_noise + small_perturbation
-            if self._current_noise is None:
-                # Initialize noise on first call (reset)
-                if self._noise_distribution == 'uniform':
-                    self._current_noise = self._np_random.uniform(self._noise_low, self._noise_high)
-                else:
-                    self._current_noise = self._np_random.normal(loc=0.0, scale=self._noise_std)
-            else:
-                # Add small perturbation to existing noise
-                perturbation_scale = self._noise_memory_std if self._noise_memory_std is not None else (self._noise_std * 0.1 if self._noise_std else 0.1)
-                perturbation = self._np_random.normal(loc=0.0, scale=perturbation_scale)
-                self._current_noise += perturbation
-            noise = self._current_noise
-        else:
-            # Memoryless mode: sample fresh noise each step
-            if self._noise_distribution == 'uniform':
-                noise = self._np_random.uniform(self._noise_low, self._noise_high)
-            else:
-                noise = self._np_random.normal(loc=0.0, scale=self._noise_std)
+        # Generate independent noise for each noise dimension
+        noise_values = []
         
-        return np.concatenate([state.astype(np.float32), np.array([noise], dtype=np.float32)])
+        for i in range(self._num_noise_dims):
+            if self._noise_memory:
+                # Memory mode: noise = previous_noise + small_perturbation
+                if self._current_noise is None:
+                    # Initialize noise array on first call (reset)
+                    self._current_noise = np.zeros(self._num_noise_dims, dtype=np.float32)
+                    for j in range(self._num_noise_dims):
+                        if self._noise_distribution == 'uniform':
+                            self._current_noise[j] = self._np_random.uniform(self._noise_low, self._noise_high)
+                        else:
+                            self._current_noise[j] = self._np_random.normal(loc=0.0, scale=self._noise_std)
+                else:
+                    # Add small perturbation to existing noise for this dimension
+                    perturbation_scale = self._noise_memory_std if self._noise_memory_std is not None else (self._noise_std * 0.5 if self._noise_std else 0.1)
+                    perturbation = self._np_random.normal(loc=0.0, scale=perturbation_scale)
+                    self._current_noise[i] += perturbation
+                
+                noise_values.append(self._current_noise[i])
+            else:
+                # Memoryless mode: sample fresh independent noise each step for each dimension
+                if self._noise_distribution == 'uniform':
+                    noise = self._np_random.uniform(self._noise_low, self._noise_high)
+                else:
+                    noise = self._np_random.normal(loc=0.0, scale=self._noise_std)
+                noise_values.append(noise)
+        
+        return np.concatenate([state.astype(np.float32), np.array(noise_values, dtype=np.float32)])
 
     def plot_trajectories(self, trajectories, colors, plot_axis, ax):
         rmin, rmax = None, None

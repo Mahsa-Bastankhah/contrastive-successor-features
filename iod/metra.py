@@ -688,12 +688,51 @@ class METRA(IOD):
                     cm.get_cmap(cmap)(colors[i])[:3] for i in range(num_evals)
                 ])
             elif self.uniform_z:
-                random_options = np.random.uniform(low=-1.0, high=1.0, size=(self.num_random_trajectories, self.dim_option))
+                # Sample unique skills and repeat each multiple times
+                num_unique_skills = max(1, self.num_random_trajectories // 4)  # ~4 trajs per skill
+                unique_skills = np.random.uniform(low=-1.0, high=1.0, size=(num_unique_skills, self.dim_option))
+                
+                # Repeat each skill to fill num_random_trajectories
+                random_options = []
+                colors = []
+                for i in range(num_unique_skills):
+                    num_trajs_per_skill = self.num_random_trajectories // num_unique_skills + (i < self.num_random_trajectories % num_unique_skills)
+                    for _ in range(num_trajs_per_skill):
+                        random_options.append(unique_skills[i])
+                        colors.append(i)
+                random_options = np.array(random_options)
+                colors = np.array(colors)
+                
+                # Create colors using colormap
+                from matplotlib import cm
+                cmap = 'tab10' if num_unique_skills <= 10 else 'tab20'
+                random_option_colors = np.array([
+                    cm.get_cmap(cmap)(colors[i] % 20)[:3] for i in range(len(random_options))
+                ])
             else:
-                random_options = np.random.randn(self.num_random_trajectories, self.dim_option)
+                # Sample unique skills and repeat each multiple times
+                num_unique_skills = max(1, self.num_random_trajectories // 4)  # ~4 trajs per skill
+                unique_skills = np.random.randn(num_unique_skills, self.dim_option)
                 if self.unit_length:
-                    random_options = random_options / np.linalg.norm(random_options, axis=1, keepdims=True)
-            random_option_colors = get_option_colors(random_options * 4)
+                    unique_skills = unique_skills / np.linalg.norm(unique_skills, axis=1, keepdims=True)
+                
+                # Repeat each skill to fill num_random_trajectories
+                random_options = []
+                colors = []
+                for i in range(num_unique_skills):
+                    num_trajs_per_skill = self.num_random_trajectories // num_unique_skills + (i < self.num_random_trajectories % num_unique_skills)
+                    for _ in range(num_trajs_per_skill):
+                        random_options.append(unique_skills[i])
+                        colors.append(i)
+                random_options = np.array(random_options)
+                colors = np.array(colors)
+                
+                # Create colors using colormap
+                from matplotlib import cm
+                cmap = 'tab10' if num_unique_skills <= 10 else 'tab20'
+                random_option_colors = np.array([
+                    cm.get_cmap(cmap)(colors[i] % 20)[:3] for i in range(len(random_options))
+                ])
 
         # Generate random trajectories based on random options
         random_trajectories = self._get_trajectories(
@@ -702,7 +741,7 @@ class METRA(IOD):
             extras=self._generate_option_extras(random_options),
             worker_update=dict(
                 _render=False,
-                _deterministic_policy=True,
+                _deterministic_policy=False,
             ),
             env_update=dict(_action_noise_std=None),
         )
@@ -718,6 +757,35 @@ class METRA(IOD):
                 if getattr(self, "tree_prior", False):
                     self._add_option_legend(fm.ax, random_options, random_option_colors)
 
+        # 3D trajectory plot for maze_controlable_z
+        if self.env_name == 'maze_controlable_z':
+            import matplotlib.pyplot as plt
+            from mpl_toolkits.mplot3d import Axes3D
+            import pathlib
+            
+            target = runner._env.unwrapped
+            
+            # Create default 3D view
+            fig = plt.figure(figsize=(10, 8))
+            ax = fig.add_subplot(111, projection='3d')
+            target.render_trajectories_3d(
+                random_trajectories, random_option_colors, self.eval_plot_axis, ax
+            )
+            plot_path = pathlib.Path(runner._snapshotter.snapshot_dir) / 'plots' / f'Maze_3D_TrajPlot_Epoch{runner.step_itr}.png'
+            plot_path.parent.mkdir(parents=True, exist_ok=True)
+            fig.savefig(plot_path, dpi=300)
+            plt.close(fig)
+            
+            # Create z-y plane view
+            fig = plt.figure(figsize=(10, 8))
+            ax = fig.add_subplot(111, projection='3d')
+            target.render_trajectories_3d(
+                random_trajectories, random_option_colors, self.eval_plot_axis, ax
+            )
+            ax.view_init(elev=0, azim=0)  # View from the side (z-y plane)
+            plot_path = pathlib.Path(runner._snapshotter.snapshot_dir) / 'plots' / f'Maze_3D_TrajPlot_ZY_Epoch{runner.step_itr}.png'
+            fig.savefig(plot_path, dpi=300)
+            plt.close(fig)
 
         data = self.process_samples(random_trajectories)
         last_obs = torch.stack([torch.from_numpy(ob[-1]).to(self.device) for ob in data['obs']])
@@ -948,7 +1016,7 @@ class METRA(IOD):
 
         # Generate and save videos
         print("Env name:", self.env_name)
-        if self.eval_record_video and self.env_name != "maze":
+        if self.eval_record_video and  "maze" not in self.env_name:
             if self.discrete:
                 video_options = np.eye(self.dim_option)
                 video_options = video_options.repeat(self.num_video_repeats, axis=0)
@@ -977,6 +1045,41 @@ class METRA(IOD):
                 ),
             )
             record_video(runner, 'Video_RandomZ', video_trajectories, skip_frames=self.video_skip_frames)
+
+        # Compute evaluation metrics for maze_controlable_z
+        from iod.eval_metrics import (
+                report_representation_clustering,
+                report_noise_dimension_invariance,
+                plot_z_actions_over_time,
+                compute_metra_rewards
+            )
+    # Compute METRA intrinsic rewards for comparison with env rewards
+        metra_reward_metrics = compute_metra_rewards(
+            random_trajectories, self.traj_encoder, self.device,
+            epoch=runner.step_itr, unit_length=self.unit_length,
+            no_diff_in_rep=self.no_diff_in_rep
+        )
+        eval_option_metrics.update(metra_reward_metrics)
+
+        if self.env_name == 'maze_controlable_z' or self.env_name == 'maze':
+            # Report representation clustering metrics
+            clustering_metrics = report_representation_clustering(
+                random_trajectories, self.traj_encoder, self.device,
+                algo='metra', num_skills=self.dim_option, epoch=runner.step_itr
+            )
+            eval_option_metrics.update(clustering_metrics)
+            
+            # Report noise dimension invariance
+            invariance_metrics = report_noise_dimension_invariance(
+                self.traj_encoder, self.device, env_name=self.env_name,
+                epoch=runner.step_itr, num_samples=10, num_varied=10
+            )
+            eval_option_metrics.update(invariance_metrics)
+            
+            # Plot z-actions over time
+            plot_z_actions_over_time(
+                random_trajectories, random_option_colors, runner, env_name=self.env_name
+            )
 
         # Logging
         eval_option_metrics.update(runner._env.calc_eval_metrics(random_trajectories, is_option_trajectories=True))

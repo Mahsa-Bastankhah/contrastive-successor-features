@@ -1,0 +1,50 @@
+#!/bin/bash
+#SBATCH --job-name=csf                          
+#SBATCH --cpus-per-task=1         
+#SBATCH --mem-per-cpu=8G               
+#SBATCH --gres=gpu:1       
+#SBATCH --time=1:00:00                                   
+#SBATCH --mail-user=mb6458@princeton.edu
+#SBATCH --account=eysenbach
+
+module purge
+
+# Activate the correct environment
+source /home/mb6458/miniconda3/bin/activate csf
+
+# Set the library paths
+export LD_LIBRARY_PATH=$LD_LIBRARY_PATH:/usr/local/cuda-11.3/lib64
+export LD_LIBRARY_PATH=$CONDA_PREFIX/lib:$LD_LIBRARY_PATH
+export LD_LIBRARY_PATH=$LD_LIBRARY_PATH:/home/mb6458/.mujoco/mujoco210/bin
+export LD_LIBRARY_PATH=$LD_LIBRARY_PATH:/usr/lib/nvidia
+export SCR=/scratch/gpfs/EYSENBACH/mb6458
+export TMPDIR="$SCR/tmp"; mkdir -p "$TMPDIR"
+export PIP_CACHE_DIR="$SCR/pip-cache"; mkdir -p "$PIP_CACHE_DIR"
+export XDG_CACHE_HOME="$SCR"
+
+
+# *** NEW: Adjust JAX GPU memory preallocation ***
+export XLA_PYTHON_CLIENT_PREALLOCATE=false
+export XLA_PYTHON_CLIENT_MEM_FRACTION=0.8
+# Debug prints
+echo "CONDA_PREFIX: $CONDA_PREFIX"
+echo "LD_LIBRARY_PATH: $LD_LIBRARY_PATH"
+echo "CUDA_HOME: $CUDA_HOME"
+nvidia-smi
+
+
+# # Configs
+job_name=downstream_sac
+seed=3
+
+python3 -u -m run.train_sac_maze --run_group $job_name \
+                                --maze_add_noise_dim 1\
+                                --maze_noise_std 100.0 \
+                                --num_noise_dims 5 \
+                                --seed $seed \
+
+
+                               
+# python3 -u -m run.train_sac_maze --run_group $job_name \
+#                                  --seed $seed \
+#                                  --use_metra_rep 1 \

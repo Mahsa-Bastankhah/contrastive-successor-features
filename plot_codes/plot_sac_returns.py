@@ -1,0 +1,220 @@
+#!/usr/bin/env python3
+"""
+Plot average returns from SAC training runs.
+
+Usage:
+    python plot_codes/plot_sac_returns.py exp/sac_maze_seed0_1765758031 exp/sac_maze_seed1_1765758032
+    python plot_codes/plot_sac_returns.py exp/sac_maze_* --output sac_comparison.png
+"""
+
+import argparse
+import os
+import pandas as pd
+import matplotlib.pyplot as plt
+import numpy as np
+from pathlib import Path
+
+
+def read_progress_eval(folder_path):
+    """Read progress_eval.csv from experiment folder.
+    
+    Args:
+        folder_path: Path to experiment folder
+        
+    Returns:
+        DataFrame with evaluation metrics, or None if file not found
+    """
+    csv_path = os.path.join(folder_path, 'progress_eval.csv')
+    
+    if not os.path.exists(csv_path):
+        print(f"Warning: {csv_path} not found")
+        return None
+    
+    try:
+        df = pd.read_csv(csv_path)
+        return df
+    except Exception as e:
+        print(f"Error reading {csv_path}: {e}")
+        return None
+
+
+def extract_run_name(folder_path):
+    """Extract a readable name from folder path.
+    
+    Args:
+        folder_path: Path to experiment folder
+        
+    Returns:
+        Human-readable run name (timestamp ID from folder name)
+    """
+    folder_name = os.path.basename(folder_path.rstrip('/'))
+    
+    # Split by underscore and get the last part (timestamp ID)
+    parts = folder_name.split('_')
+    
+    # The last part is typically the timestamp ID
+    if parts:
+        return parts[-1]
+    else:
+        return folder_name
+
+
+def plot_returns(folders, output_path=None, metric='EvalOp/AverageReturn', 
+                smoothing_window=1, title=None, figsize=(12, 6)):
+    """Plot returns from multiple experiment folders.
+    
+    Args:
+        folders: List of experiment folder paths
+        output_path: Path to save figure (optional)
+        metric: Metric to plot (default: 'AverageReturn')
+        smoothing_window: Window size for moving average smoothing
+        title: Plot title (optional)
+        figsize: Figure size tuple
+    """
+    # Set up colors
+    colors = plt.cm.tab10(np.linspace(0, 1, max(10, len(folders))))
+    
+    fig, ax = plt.subplots(figsize=figsize)
+    
+    valid_runs = 0
+    
+    for idx, folder in enumerate(folders):
+        df = read_progress_eval(folder)
+        
+        if df is None:
+            continue
+        
+        if metric not in df.columns:
+            print(f"Warning: {metric} not found in {folder}")
+            print(f"Available columns: {df.columns.tolist()}")
+            continue
+        
+        # Extract data
+        epochs = df['TotalEpoch'].values if 'TotalEpoch' in df.columns else np.arange(len(df))
+        returns = df[metric].values
+        
+        # Apply smoothing if requested
+        if smoothing_window > 1:
+            returns_smoothed = pd.Series(returns).rolling(
+                window=smoothing_window, min_periods=1
+            ).mean().values
+        else:
+            returns_smoothed = returns
+        
+        # Get run name
+        run_name = extract_run_name(folder)
+        
+        # Plot
+        color = colors[idx % len(colors)]
+        ax.plot(epochs, returns_smoothed, 
+               color=color, linewidth=2, label=run_name, alpha=0.8)
+        
+        # Plot original data with low alpha if smoothing was applied
+        if smoothing_window > 1:
+            ax.plot(epochs, returns, 
+                   color=color, linewidth=0.5, alpha=0.3)
+        
+        valid_runs += 1
+    
+    if valid_runs == 0:
+        print("Error: No valid runs found!")
+        return
+    
+    # Formatting
+    ax.set_xlabel('Epoch', fontsize=12)
+    ax.set_ylabel(metric, fontsize=12)
+    
+    if title is None:
+        title = f'{metric} Comparison'
+        if smoothing_window > 1:
+            title += f' (smoothed, window={smoothing_window})'
+    
+    ax.set_title(title, fontsize=14, fontweight='bold')
+    ax.legend(loc='best', fontsize=10)
+    ax.grid(True, alpha=0.3)
+    
+    plt.tight_layout()
+    
+    # Save or show
+    if output_path:
+        plt.savefig(output_path, dpi=150, bbox_inches='tight')
+        print(f"Saved plot to {output_path}")
+    else:
+        plt.show()
+    
+    plt.close()
+
+
+def main():
+    parser = argparse.ArgumentParser(
+        description='Plot average returns from SAC training runs',
+        formatter_class=argparse.RawDescriptionHelpFormatter,
+        epilog="""
+Examples:
+  # Plot specific runs
+  python plot_codes/plot_sac_returns.py exp/sac_maze_seed0_1765758031 exp/sac_maze_seed1_1765758032
+  
+  # Plot all sac_maze runs with wildcard
+  python plot_codes/plot_sac_returns.py exp/sac_maze_*
+  
+  # Save to file with smoothing
+  python plot_codes/plot_sac_returns.py exp/sac_maze_* --output results.png --smoothing 5
+  
+  # Plot different metric
+  python plot_codes/plot_sac_returns.py exp/sac_maze_* --metric MaxReturn
+        """
+    )
+    
+    parser.add_argument('folders', nargs='+', 
+                       help='Experiment folder paths (supports wildcards)')
+    parser.add_argument('--output', '-o', type=str, default=None,
+                       help='Output path for plot (default: show plot)')
+    parser.add_argument('--metric', '-m', type=str, default='EvalOp/AverageReturn',
+                       help='Metric to plot (default: AverageReturn)')
+    parser.add_argument('--smoothing', '-s', type=int, default=1,
+                       help='Smoothing window size (default: 1, no smoothing)')
+    parser.add_argument('--title', '-t', type=str, default=None,
+                       help='Plot title (optional)')
+    parser.add_argument('--figsize', type=float, nargs=2, default=[12, 6],
+                       help='Figure size as width height (default: 12 6)')
+    
+    args = parser.parse_args()
+    
+    # Expand wildcards and filter valid directories
+    import glob
+    all_folders = []
+    for pattern in args.folders:
+        matches = glob.glob(pattern)
+        if matches:
+            all_folders.extend(matches)
+        else:
+            # If no wildcard match, try as literal path
+            if os.path.isdir(pattern):
+                all_folders.append(pattern)
+    
+    # Filter to only directories
+    folders = [f for f in all_folders if os.path.isdir(f)]
+    
+    if not folders:
+        print("Error: No valid experiment folders found!")
+        print(f"Tried patterns: {args.folders}")
+        return
+    
+    print(f"Found {len(folders)} experiment folders:")
+    for f in folders:
+        print(f"  - {f}")
+    print()
+    
+    # Plot
+    plot_returns(
+        folders=folders,
+        output_path=args.output,
+        metric=args.metric,
+        smoothing_window=args.smoothing,
+        title=args.title,
+        figsize=tuple(args.figsize),
+    )
+
+
+if __name__ == '__main__':
+    main()

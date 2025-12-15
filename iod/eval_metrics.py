@@ -308,20 +308,19 @@ def report_noise_dimension_invariance(
 def plot_z_actions_over_time(
     trajectories: List[Dict[str, np.ndarray]],
     skill_colors: np.ndarray,
-    epoch: int,
-    save_dir: str,
+    runner,
     env_name: str = None
 ) -> None:
     """Plot z-dimension actions over time for each trajectory.
     
-    Creates a plot showing action[2] (z-dimension) across timesteps for all trajectories,
-    with different colors for different skills.
+    Creates a plot showing action[2] (z-dimension) across timesteps for all trajectories.
+    Trajectories from the same skill use the same color (skill_colors already groups them).
     
     Args:
         trajectories: List of trajectory dictionaries containing 'actions'
         skill_colors: Array of RGB colors for each trajectory (shape: [n_trajs, 3])
-        epoch: Current training epoch number
-        save_dir: Directory to save the plot
+                     Same color indicates trajectories from the same skill
+        runner: Runner object for accessing epoch and save directory
         env_name: Name of the environment (only plots if contains 'maze_controlable_z')
     """
     # Only plot for maze_controlable_z environment
@@ -330,10 +329,31 @@ def plot_z_actions_over_time(
     
     import matplotlib.pyplot as plt
     import os
+    from collections import defaultdict
+    
+    epoch = runner.step_itr
     
     print(f"\n[Epoch {epoch}] Plotting Z Actions Over Time...")
+    print(f"  Number of trajectories: {len(trajectories)}")
     
-    fig, ax = plt.subplots(figsize=(12, 6))
+    # Group trajectories by color to identify skills
+    color_to_trajs = defaultdict(list)
+    for i, color in enumerate(skill_colors):
+        color_key = tuple(color)  # Use tuple as dict key
+        color_to_trajs[color_key].append(i)
+    
+    num_unique_skills = len(color_to_trajs)
+    print(f"  Number of unique skills: {num_unique_skills}")
+    print(f"  Trajectories per skill: ~{len(trajectories) / num_unique_skills:.1f}")
+    
+    # Sanity check: print some z-actions from first trajectory
+    if len(trajectories) > 0:
+        first_traj_actions = trajectories[0]['actions']
+        z_actions_sample = first_traj_actions[:5, 2]  # First 5 z-actions
+        print(f"  Sanity check - First 5 z-actions from trajectory 0: {z_actions_sample}")
+        print(f"  Z-action range: [{first_traj_actions[:, 2].min():.2f}, {first_traj_actions[:, 2].max():.2f}]")
+    
+    fig, ax = plt.subplots(figsize=(14, 7))
     
     # Plot each trajectory
     for i, (traj, color) in enumerate(zip(trajectories, skill_colors)):
@@ -343,27 +363,164 @@ def plot_z_actions_over_time(
         z_actions = actions[:, 2]
         timesteps = np.arange(len(z_actions))
         
-        # Plot this trajectory
-        ax.plot(timesteps, z_actions, color=color, alpha=0.6, linewidth=1.5)
+        # Plot this trajectory with transparency to see overlaps
+        ax.plot(timesteps, z_actions, color=color, alpha=0.7, linewidth=1.2)
     
     # Formatting
-    ax.set_xlabel('Timestep', fontsize=12)
-    ax.set_ylabel('Z Action (action[2])', fontsize=12)
-    ax.set_title(f'Z-Dimension Actions Over Time (Epoch {epoch})\nEach line = one trajectory, color = skill', fontsize=13)
+    ax.set_xlabel('Timestep', fontsize=13)
+    ax.set_ylabel('Z Action (action[2])', fontsize=13)
+    ax.set_title(
+        f'Z-Dimension Actions Over Time (Epoch {epoch})\n'
+        f'{len(trajectories)} trajectories from {num_unique_skills} skills '
+        f'(same color = same skill)',
+        fontsize=13
+    )
     ax.grid(True, alpha=0.3)
-    ax.axhline(y=0, color='black', linestyle='--', linewidth=0.5, alpha=0.5)
+    ax.axhline(y=0, color='black', linestyle='--', linewidth=0.8, alpha=0.5)
     
-    # Add horizontal lines at ±1 to show tanh bounds
-    ax.axhline(y=1, color='red', linestyle='--', linewidth=1, alpha=0.5, label='TanhNormal bounds (±1)')
-    ax.axhline(y=-1, color='red', linestyle='--', linewidth=1, alpha=0.5)
-    ax.legend(loc='upper right')
     
     plt.tight_layout()
     
-    # Save the plot
-    os.makedirs(save_dir, exist_ok=True)
+    # Save the plot using runner's snapshot directory
+    save_dir = runner._snapshotter.snapshot_dir
     plot_path = os.path.join(save_dir, f'z_actions_over_time_epoch{epoch}.png')
     plt.savefig(plot_path, dpi=150, bbox_inches='tight')
     plt.close()
     
-    print(f"  Saved z-action plot to: {plot_path}")
+    print(f"  Saved z-action plot to: {plot_path}\n")
+
+
+def compute_metra_rewards(
+    trajectories: List[Dict[str, np.ndarray]],
+    traj_encoder,
+    device,
+    epoch: int,
+    unit_length: bool = True,
+    no_diff_in_rep: bool = False
+) -> Dict[str, Any]:
+    """Compute METRA intrinsic rewards for evaluation trajectories.
+    
+    METRA reward is the inner product: r = (phi(s') - phi(s)) · z
+    where phi is the representation, s is current state, s' is next state, 
+    and z is the skill vector.
+    
+    This allows comparison between environment rewards (used in logging)
+    and METRA intrinsic rewards (used in training).
+    
+    Args:
+        trajectories: List of trajectory dictionaries
+        traj_encoder: The trajectory encoder network (phi)
+        device: torch device
+        epoch: Current training epoch
+        unit_length: Whether skills are unit length normalized
+        no_diff_in_rep: If True, use phi(s) instead of phi(s')-phi(s)
+        
+    Returns:
+        Dictionary containing METRA reward statistics
+    """
+    import torch
+    
+    print(f"\n[Epoch {epoch}] Computing METRA Intrinsic Rewards:")
+    print("=" * 80)
+    
+    metra_returns = []
+    env_returns = []
+    metra_rewards_all = []
+    
+    for traj in trajectories:
+        observations = traj['observations']  # Shape: (path_length, obs_dim)
+        rewards = traj['rewards']  # Environment rewards
+        
+        # Get skill vector from agent_infos (should be constant throughout trajectory)
+        if 'agent_infos' in traj and 'option' in traj['agent_infos']:
+            skill = traj['agent_infos']['option'][0]  # z vector
+            skill = np.array(skill, dtype=np.float32)
+        else:
+            print(f"  Warning: No skill found in trajectory, skipping")
+            continue
+        
+        # Compute representations for all states
+        with torch.no_grad():
+            obs_tensor = torch.from_numpy(observations).float().to(device)
+            phi = traj_encoder(obs_tensor).mean  # Shape: (path_length, phi_dim)
+            
+            # Compute phi(s') - phi(s) for each transition
+            phi_s = phi[:-1]  # Current states
+            phi_s_next = phi[1:]  # Next states
+            
+            if no_diff_in_rep:
+                target_z = phi_s  # Just use phi(s)
+            else:
+                target_z = phi_s_next - phi_s  # phi(s') - phi(s)
+            
+            # Normalize if using unit length
+            if unit_length:
+                target_z = target_z / (target_z.norm(dim=-1, keepdim=True) + 1e-8)
+            
+            # Compute inner product: r_metra = (phi(s') - phi(s)) · z
+            skill_tensor = torch.from_numpy(skill).float().to(device)
+            metra_rewards = (target_z * skill_tensor).sum(dim=1)  # Shape: (path_length-1,)
+            metra_rewards_np = metra_rewards.detach().cpu().numpy()
+        
+        # Compute returns
+        metra_return = np.sum(metra_rewards_np)
+        env_return = np.sum(rewards)
+        
+        metra_returns.append(metra_return)
+        env_returns.append(env_return)
+        metra_rewards_all.extend(metra_rewards_np.tolist())
+    
+    # Compute statistics
+    results = {}
+    
+    if len(metra_returns) > 0:
+        avg_metra_return = np.mean(metra_returns)
+        std_metra_return = np.std(metra_returns)
+        max_metra_return = np.max(metra_returns)
+        min_metra_return = np.min(metra_returns)
+        
+        avg_env_return = np.mean(env_returns)
+        
+        avg_metra_reward = np.mean(metra_rewards_all)
+        std_metra_reward = np.std(metra_rewards_all)
+        
+        # Store results
+        results['MetraAverageReturn'] = avg_metra_return
+        results['MetraStdReturn'] = std_metra_return
+        results['MetraMaxReturn'] = max_metra_return
+        results['MetraMinReturn'] = min_metra_return
+        results['MetraAverageReward'] = avg_metra_reward
+        results['MetraStdReward'] = std_metra_reward
+        
+        # # Log to tabular
+        # tabular.record('Eval/MetraAverageReturn', avg_metra_return)
+        # tabular.record('Eval/MetraStdReturn', std_metra_return)
+        # tabular.record('Eval/MetraMaxReturn', max_metra_return)
+        # tabular.record('Eval/MetraMinReturn', min_metra_return)
+        # tabular.record('Eval/MetraAverageReward', avg_metra_reward)
+        # tabular.record('Eval/MetraStdReward', std_metra_reward)
+        
+        # Print comparison
+        # print(f"  Environment Returns (x-axis movement):")
+        # print(f"    Average: {avg_env_return:.4f}")
+        print()
+        print(f"  METRA Intrinsic Returns (inner product sum):")
+        print(f"    Average: {avg_metra_return:.4f}")
+        print(f"    Std:     {std_metra_return:.4f}")
+        print(f"    Max:     {max_metra_return:.4f}")
+        print(f"    Min:     {min_metra_return:.4f}")
+        print()
+        print(f"  METRA Intrinsic Rewards (per step):")
+        print(f"    Average: {avg_metra_reward:.4f}")
+        print(f"    Std:     {std_metra_reward:.4f}")
+        print()
+        # print(f"  Interpretation:")
+        # print(f"    - Environment return = sum of x-axis movements")
+        # print(f"    - METRA return = sum of (phi(s')-phi(s))·z across trajectory")
+        # print(f"    - Higher METRA return = better skill discrimination")
+    else:
+        print("  Warning: No valid trajectories found")
+    
+    print("=" * 80 + "\n")
+    
+    return results

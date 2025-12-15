@@ -3,7 +3,7 @@
 #SBATCH --cpus-per-task=1         
 #SBATCH --mem-per-cpu=8G               
 #SBATCH --gres=gpu:1       
-#SBATCH --time=2:00:00                                   
+#SBATCH --time=3:00:00                                   
 #SBATCH --mail-user=mb6458@princeton.edu
 #SBATCH --account=eysenbach
 
@@ -67,12 +67,12 @@ nvidia-smi
 
 
 # Configs
-job_name=metra_maze_memoryless_control_test
-seed=0
+job_name=metra_maze
+seed=3
 
 # Run command
 python3 -u -m run.train --run_group $job_name \
-                        --env maze_controlable_z \
+                        --env maze \
                         --max_path_length 200 \
                         --seed $seed \
                         --traj_batch_size 8 \
@@ -85,12 +85,11 @@ python3 -u -m run.train --run_group $job_name \
                         --sac_max_buffer_size 1000000 \
                         --algo metra \
                         --discrete 0 \
-                        --dim_option 2 \
+                        --dim_option 5 \
                         --eval_goal_metrics 1 \
+                        --model_master_num_layers 6 \
                         --goal_range 50 \
                         --turn_off_dones 1 \
-                        --maze_controlable_z_has_memory 0 \
-                        --maze_controlable_z_action_range_z 10
                         # --maze_add_noise_dim 1 \
                         # --maze_noise_memory 1 
 
