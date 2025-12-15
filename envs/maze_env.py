@@ -86,7 +86,8 @@ class MazeEnv(gym.Env):
         if self._goal_reward:
             # Goal-based reward: 1 / euclidean distance to goal
             distance = np.linalg.norm(state_after - self._goal_position)
-            reward = 10.0 / (distance + 1e-5)  # Add small epsilon to avoid division by zero
+            #reward = 10.0 / (distance + 1e-5)  # Add small epsilon to avoid division by zero
+            reward = 10 * np.exp(-0.1 * distance)  # Exponential decay based on distance
         else:
             # Original reward: x-axis movement
             reward = state_after[0] - state_before[0]

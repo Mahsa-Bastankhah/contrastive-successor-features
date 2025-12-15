@@ -92,13 +92,38 @@ class SAC(IOD):
                     path[key] = cur_list
                 self.replay_buffer.add_path(path)
 
+    # def _sample_replay_buffer(self):
+    #     samples = self.replay_buffer.sample_transitions(self._trans_minibatch_size)
+    #     data = {}
+    #     for key, value in samples.items():
+    #         if value.shape[1] == 1 and 'option' not in key:
+    #             value = np.squeeze(value, axis=1)
+
+    #         data[key] = torch.from_numpy(value).float().to(self.device)
+    #     return data
+    
+
     def _sample_replay_buffer(self):
         samples = self.replay_buffer.sample_transitions(self._trans_minibatch_size)
         data = {}
+
         for key, value in samples.items():
-            if value.shape[1] == 1 and 'option' not in key:
+            # Safe squeeze for (B,1,...) -> (B,...)
+            if value.ndim > 1 and value.shape[1] == 1 and 'option' not in key:
                 value = np.squeeze(value, axis=1)
-            data[key] = torch.from_numpy(value).float().to(self.device)
+
+            t = torch.from_numpy(value).float().to(self.device)
+
+            # Ensure batch dim for things that must be 2D
+            if key in ('obs', 'next_obs', 'actions') and t.dim() == 1:
+                t = t.unsqueeze(0)   # (D,) -> (1,D)
+
+            # Ensure scalars aren't 0-d
+            if t.dim() == 0:
+                t = t.unsqueeze(0)
+
+            data[key] = t
+
         return data
 
     def _train_once_inner(self, path_data):

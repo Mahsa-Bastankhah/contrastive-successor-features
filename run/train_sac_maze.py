@@ -274,20 +274,20 @@ def get_argparser():
     parser.add_argument('--seed', type=int, default=0)
     parser.add_argument('--n_parallel', type=int, default=4)
     parser.add_argument('--n_thread', type=int, default=1)
-    parser.add_argument('--n_epochs', type=int, default=1000)
+    parser.add_argument('--n_epochs', type=int, default=2000)
     parser.add_argument('--traj_batch_size', type=int, default=8)
     parser.add_argument('--trans_minibatch_size', type=int, default=256)
     parser.add_argument('--trans_optimization_epochs', type=int, default=100)
     parser.add_argument('--common_lr', type=float, default=3e-4)
 
-    parser.add_argument('--alpha', type=float, default=0.2)
+    parser.add_argument('--alpha', type=float, default=0.05)
     parser.add_argument('--sac_tau', type=float, default=5e-3)
     parser.add_argument('--sac_lr_q', type=float, default=3e-4)
     parser.add_argument('--sac_lr_a', type=float, default=3e-4)
     parser.add_argument('--sac_discount', type=float, default=0.99)
     parser.add_argument('--sac_scale_reward', type=float, default=1.0)
     parser.add_argument('--sac_target_coef', type=float, default=1.0)
-    parser.add_argument('--sac_min_buffer_size', type=int, default=1000)
+    parser.add_argument('--sac_min_buffer_size', type=int, default=10000)
     parser.add_argument('--sac_max_buffer_size', type=int, default=100000)
     parser.add_argument('--turn_off_dones', type=int, default=0, choices=[0, 1], help="This turns off any done=True flags from the environment and makes them done=False. See https://arxiv.org/pdf/1712.00378 for a detailed discussion.")
 
@@ -302,6 +302,8 @@ def get_argparser():
     parser.add_argument('--metra_encoder_path', type=str, default="exp/metra_maze/sd002_s_2915598.0.1765508145_maze_metra")
     ## default maze env, 2d option: exp/metra_maze/sd002_s_2915598.0.1765508145_maze_metra
     ## default maze env, 5d option: exp/metra_maze/sd003_s_2937990.0.1765675459_maze_metra
+    ## noisy env with noise 100, 2d option: exp/metra_maze_noisy_env/sd007_s_3002967.0.1765767873_maze_metra
+    ## noisy env with noise 20, 2d option: exp/metra_maze_noisy_env/sd000_s_2223621.0.1762872180_maze_metra
     
     # Environment noise (MazeEnv)
     parser.add_argument('--maze_add_noise_dim', type=int, default=0, choices=[0, 1])
@@ -550,12 +552,19 @@ def run(ctxt=None):
         )
     else:
         # no encoder: sampler policy is the real policy
+        class DummyModule(torch.nn.Module):
+            def __init__(self):
+                super().__init__()
+                self.dummy = torch.nn.Parameter(torch.zeros(1))
+
+        traj_encoder = DummyModule()
+
         algo = SAC(
             env_name='maze',
             algo='sac',
             env_spec=env.spec,
             option_policy=option_policy,
-            traj_encoder=None,
+            traj_encoder=traj_encoder,
             skill_dynamics=skill_dynamics,
             dist_predictor=dist_predictor,
             dual_lam=dual_lam,

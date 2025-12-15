@@ -13,6 +13,50 @@ import pandas as pd
 import matplotlib.pyplot as plt
 import numpy as np
 from pathlib import Path
+import re
+
+
+def parse_debug_log(folder_path):
+    """Parse debug.log to extract experiment parameters.
+    
+    Args:
+        folder_path: Path to experiment folder
+        
+    Returns:
+        Dictionary with use_metra_rep, maze_add_noise_dim, maze_noise_std
+    """
+    debug_path = os.path.join(folder_path, 'debug.log')
+    params = {
+        'use_metra_rep': None,
+        'maze_add_noise_dim': None,
+        'maze_noise_std': None
+    }
+    
+    if not os.path.exists(debug_path):
+        return params
+    
+    try:
+        with open(debug_path, 'r') as f:
+            # Read first few lines to find ARGS line
+            for _ in range(10):
+                line = f.readline()
+                if 'ARGS:' in line:
+                    # Extract parameters using regex
+                    use_metra_match = re.search(r'use_metra_rep=(\d+)', line)
+                    maze_noise_dim_match = re.search(r'maze_add_noise_dim=(\d+)', line)
+                    maze_noise_std_match = re.search(r'maze_noise_std=([\d.]+)', line)
+                    
+                    if use_metra_match:
+                        params['use_metra_rep'] = int(use_metra_match.group(1))
+                    if maze_noise_dim_match:
+                        params['maze_add_noise_dim'] = int(maze_noise_dim_match.group(1))
+                    if maze_noise_std_match:
+                        params['maze_noise_std'] = float(maze_noise_std_match.group(1))
+                    break
+    except Exception as e:
+        print(f"Warning: Error reading {debug_path}: {e}")
+    
+    return params
 
 
 def read_progress_eval(folder_path):
@@ -39,24 +83,44 @@ def read_progress_eval(folder_path):
 
 
 def extract_run_name(folder_path):
-    """Extract a readable name from folder path.
+    """Extract a readable name from folder path and debug.log parameters.
     
     Args:
         folder_path: Path to experiment folder
         
     Returns:
-        Human-readable run name (timestamp ID from folder name)
+        Human-readable run name with experiment parameters
     """
     folder_name = os.path.basename(folder_path.rstrip('/'))
     
-    # Split by underscore and get the last part (timestamp ID)
-    parts = folder_name.split('_')
+    # Parse debug.log for parameters
+    params = parse_debug_log(folder_path)
     
-    # The last part is typically the timestamp ID
-    if parts:
-        return parts[-1]
-    else:
-        return folder_name
+    # Build label components
+    label_parts = []
+    
+    # Extract seed from folder name
+    seed_match = re.search(r'seed(\d+)', folder_name)
+    if seed_match:
+        label_parts.append(f"seed{seed_match.group(1)}")
+    
+    # Add encoder info if use_metra_rep == 1
+    if params['use_metra_rep'] == 1:
+        label_parts.append("encoder")
+    
+    # Add noise info if maze_add_noise_dim == 1
+    if params['maze_add_noise_dim'] == 1 and params['maze_noise_std'] is not None:
+        label_parts.append(f"noise_std={params['maze_noise_std']:.1f}")
+    
+    # If no parameters found, fallback to timestamp ID
+    if not label_parts:
+        parts = folder_name.split('_')
+        if parts:
+            label_parts.append(parts[-1])
+        else:
+            label_parts.append(folder_name)
+    
+    return ", ".join(label_parts)
 
 
 def plot_returns(folders, output_path=None, metric='EvalOp/AverageReturn', 
@@ -77,6 +141,7 @@ def plot_returns(folders, output_path=None, metric='EvalOp/AverageReturn',
     fig, ax = plt.subplots(figsize=figsize)
     
     valid_runs = 0
+    y_min, y_max = float('inf'), float('-inf')
     
     for idx, folder in enumerate(folders):
         df = read_progress_eval(folder)
@@ -101,24 +166,32 @@ def plot_returns(folders, output_path=None, metric='EvalOp/AverageReturn',
         else:
             returns_smoothed = returns
         
-        # Get run name
+        # Track y-axis limits based on smoothed data
+        y_min = min(y_min, np.min(returns_smoothed))
+        y_max = max(y_max, np.max(returns_smoothed))
+        
+        # Get run name with parameters
         run_name = extract_run_name(folder)
         
-        # Plot
+        # Plot smoothed data
         color = colors[idx % len(colors)]
         ax.plot(epochs, returns_smoothed, 
-               color=color, linewidth=2, label=run_name, alpha=0.8)
+               color=color, linewidth=2.5, label=run_name, alpha=0.9)
         
         # Plot original data with low alpha if smoothing was applied
         if smoothing_window > 1:
             ax.plot(epochs, returns, 
-                   color=color, linewidth=0.5, alpha=0.3)
+                   color=color, linewidth=0.5, alpha=0.2)
         
         valid_runs += 1
     
     if valid_runs == 0:
         print("Error: No valid runs found!")
         return
+    
+    # Set y-axis limits with some padding for smoothed data
+    y_padding = (y_max - y_min) * 0.1
+    ax.set_ylim([y_min - y_padding, y_max + y_padding])
     
     # Formatting
     ax.set_xlabel('Epoch', fontsize=12)
@@ -130,7 +203,7 @@ def plot_returns(folders, output_path=None, metric='EvalOp/AverageReturn',
             title += f' (smoothed, window={smoothing_window})'
     
     ax.set_title(title, fontsize=14, fontweight='bold')
-    ax.legend(loc='best', fontsize=10)
+    ax.legend(loc='best', fontsize=10, framealpha=0.9)
     ax.grid(True, alpha=0.3)
     
     plt.tight_layout()
