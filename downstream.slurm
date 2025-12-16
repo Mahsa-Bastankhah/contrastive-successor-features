@@ -35,7 +35,7 @@ nvidia-smi
 
 # # Configs
 job_name=downstream_sac
-seed=7
+seed=104
 
 # python3 -u -m run.train_sac_maze --run_group $job_name \
 #                                 --maze_add_noise_dim 1\
@@ -43,7 +43,10 @@ seed=7
 #                                 --num_noise_dims 5 \
 #                                 --seed $seed \
 
-python3 -u -m run.train_sac_maze --run_group $job_name \
+# python3 -u -m run.old_train_sac --run_group $job_name \
+#                                 --seed $seed \
+
+python3 -u -m run.train_downstream_maze --run_group $job_name \
                                 --seed $seed \
 
 

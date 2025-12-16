@@ -36,8 +36,10 @@ from garagei.torch.optimizers.optimizer_group_wrapper import OptimizerGroupWrapp
 from garagei.torch.utils import xavier_normal_ex
 from garagei.envs.consistent_normalized_env import consistent_normalize
 from garagei.torch.modules.gaussian_mlp_module_ex import GaussianMLPTwoHeadedModuleEx
+from garaged.src.garage.torch.modules import MLPModule
 
 from iod.sac import SAC
+from iod.ppo import PPO
 from iod.utils import get_log_dir, get_exp_name
 
 better_exceptions.hook()
@@ -122,6 +124,128 @@ class PolicyWithEncoder:
         self._policy = state['_policy']
         self._obs_encoder = state['_obs_encoder']
         self._debug_printed = state.get('_debug_printed', False)
+
+
+class PPOWithEncoding(PPO):
+    """
+    PPO that encodes obs->phi during training.
+    Exposes a sampler policy (raw->phi) through the runner-facing policy dict.
+    """
+    def __init__(self, *, obs_encoder_train: ObsEncoder, sampler_policy, **kwargs):
+        super().__init__(**kwargs)
+        self._obs_encoder_train = obs_encoder_train
+        self._sampler_policy = sampler_policy
+
+    @property
+    def policy(self):
+        # Runner/OptionLocalRunner uses this for sampling.
+        return {'option_policy': self._sampler_policy}
+
+    def _update_loss_op(self, tensors, v):
+        # Encode observations to phi space
+        obs_phi = self._obs_encoder_train(v['obs'])
+        
+        # Process observations for policy (adds batch dimension if needed)
+        processed_obs = self.option_policy.process_observations(obs_phi)
+        
+        old_ll = v['log_probs']
+        new_ll = self.option_policy(processed_obs)[0].log_prob(v['actions'])
+
+        likelihood_ratio = (new_ll - old_ll).exp()
+
+        advantages = v['advantages']
+        advantages = (advantages - advantages.mean()) / (advantages.std() + 1e-8)
+
+        # Calculate surrogate
+        surrogate = likelihood_ratio * advantages
+
+        # Clipping the constraint
+        likelihood_ratio_clip = torch.clamp(likelihood_ratio, min=1 - self.ppo_clip, max=1 + self.ppo_clip)
+
+        # Calculate surrogate clip
+        surrogate_clip = likelihood_ratio_clip * advantages
+
+        loss_op = -torch.min(surrogate, surrogate_clip)
+
+        policy_entropies = self.option_policy(processed_obs)[0].entropy()
+        loss_op = loss_op - self.alpha * policy_entropies
+
+        loss_op = loss_op.mean()
+
+        loss_key = 'LossSurrogateOp'
+        tensors.update({
+            loss_key: loss_op,
+        })
+        return loss_key
+
+    def _update_loss_vf(self, tensors, v):
+        # Encode observations to phi space
+        obs_phi = self._obs_encoder_train(v['obs'])
+        v_input = self.option_policy.process_observations(obs_phi)
+        v_pred = self.vf(v_input).flatten()
+
+        v_target = v['returns']
+
+        loss_vf = torch.nn.functional.mse_loss(v_pred, v_target)
+
+        tensors.update({
+            'LossVf': loss_vf,
+        })
+        return 'LossVf'
+
+
+class PPOWrapper(PPO):
+    """
+    PPO wrapper that properly processes observations before forwarding to policy.
+    This ensures observations are in the correct format with batch dimensions.
+    """
+    def _update_loss_op(self, tensors, v):
+        # Process observations for policy (adds batch dimension if needed)
+        processed_obs = self.option_policy.process_observations(v['obs'])
+        
+        old_ll = v['log_probs']
+        new_ll = self.option_policy(processed_obs)[0].log_prob(v['actions'])
+
+        likelihood_ratio = (new_ll - old_ll).exp()
+
+        advantages = v['advantages']
+        advantages = (advantages - advantages.mean()) / (advantages.std() + 1e-8)
+
+        # Calculate surrogate
+        surrogate = likelihood_ratio * advantages
+
+        # Clipping the constraint
+        likelihood_ratio_clip = torch.clamp(likelihood_ratio, min=1 - self.ppo_clip, max=1 + self.ppo_clip)
+
+        # Calculate surrogate clip
+        surrogate_clip = likelihood_ratio_clip * advantages
+
+        loss_op = -torch.min(surrogate, surrogate_clip)
+
+        policy_entropies = self.option_policy(processed_obs)[0].entropy()
+        loss_op = loss_op - self.alpha * policy_entropies
+
+        loss_op = loss_op.mean()
+
+        loss_key = 'LossSurrogateOp'
+        tensors.update({
+            loss_key: loss_op,
+        })
+        return loss_key
+
+    def _update_loss_vf(self, tensors, v):
+        # Process observations
+        v_input = self.option_policy.process_observations(v['obs'])
+        v_pred = self.vf(v_input).flatten()
+
+        v_target = v['returns']
+
+        loss_vf = torch.nn.functional.mse_loss(v_pred, v_target)
+
+        tensors.update({
+            'LossVf': loss_vf,
+        })
+        return 'LossVf'
 
 
 class SACWithEncoding(SAC):
@@ -251,6 +375,7 @@ def make_maze_env(max_path_length: int, action_range: float = 0.2,
 def get_argparser():
     parser = argparse.ArgumentParser(formatter_class=argparse.ArgumentDefaultsHelpFormatter)
     # (unchanged args...)
+    parser.add_argument('--algo', type=str, default='sac', choices=['sac', 'ppo'], help='Algorithm to use: SAC or PPO')
     parser.add_argument('--run_group', type=str, default='sac_maze')
     parser.add_argument('--n_epochs_per_eval', type=int, default=25)
     parser.add_argument('--n_epochs_per_log', type=int, default=5)
@@ -274,7 +399,7 @@ def get_argparser():
     parser.add_argument('--seed', type=int, default=0)
     parser.add_argument('--n_parallel', type=int, default=4)
     parser.add_argument('--n_thread', type=int, default=1)
-    parser.add_argument('--n_epochs', type=int, default=2000)
+    parser.add_argument('--n_epochs', type=int, default=3000)
     parser.add_argument('--traj_batch_size', type=int, default=8)
     parser.add_argument('--trans_minibatch_size', type=int, default=256)
     parser.add_argument('--trans_optimization_epochs', type=int, default=100)
@@ -287,9 +412,13 @@ def get_argparser():
     parser.add_argument('--sac_discount', type=float, default=0.99)
     parser.add_argument('--sac_scale_reward', type=float, default=1.0)
     parser.add_argument('--sac_target_coef', type=float, default=1.0)
-    parser.add_argument('--sac_min_buffer_size', type=int, default=10000)
+    parser.add_argument('--sac_min_buffer_size', type=int, default=1000)
     parser.add_argument('--sac_max_buffer_size', type=int, default=100000)
     parser.add_argument('--turn_off_dones', type=int, default=0, choices=[0, 1], help="This turns off any done=True flags from the environment and makes them done=False. See https://arxiv.org/pdf/1712.00378 for a detailed discussion.")
+    
+    # PPO-specific arguments
+    parser.add_argument('--ppo_gae_lambda', type=float, default=0.95, help='GAE lambda for PPO')
+    parser.add_argument('--ppo_clip', type=float, default=0.2, help='PPO clipping parameter')
 
     # Architecture (needed by iod.utils.get_gaussian_module_construction)
     parser.add_argument('--spectral_normalization', type=int, default=0, choices=[0, 1])
@@ -486,11 +615,24 @@ def run(ctxt=None):
 
     log_alpha = ParameterModule(torch.Tensor([np.log(args.alpha)]))
 
+    # Value function for PPO
+    vf = None
+    if args.algo == 'ppo':
+        vf = MLPModule(
+            input_dim=obs_dim_for_policy,
+            output_dim=1,
+            hidden_sizes=master_dims,
+            hidden_nonlinearity=nonlinearity,
+            layer_normalization=False,
+        )
+
     optimizers = {
         'option_policy': torch.optim.Adam([{'params': option_policy.parameters(), 'lr': args.common_lr}]),
         'qf': torch.optim.Adam([{'params': list(qf1.parameters()) + list(qf2.parameters()), 'lr': args.sac_lr_q}]),
         'log_alpha': torch.optim.Adam([{'params': log_alpha.parameters(), 'lr': args.sac_lr_a}]),
     }
+    if vf is not None:
+        optimizers['vf'] = torch.optim.Adam([{'params': vf.parameters(), 'lr': args.common_lr}])
     optimizer = OptimizerGroupWrapper(optimizers=optimizers, max_optimization_epochs=None)
 
     replay_buffer = PathBufferEx(capacity_in_transitions=int(args.sac_max_buffer_size), pixel_shape=None)
@@ -508,48 +650,88 @@ def run(ctxt=None):
         obs_encoder_worker = ObsEncoder(traj_encoder_worker, original_obs_dim, phi_dim, device_worker)
 
         sampler_policy = PolicyWithEncoder(option_policy, obs_encoder_worker)
-        algo = SACWithEncoding(
-            obs_encoder_train=obs_encoder_train,
-            sampler_policy=sampler_policy,
+        
+        if args.algo == 'ppo':
+            algo = PPOWithEncoding(
+                obs_encoder_train=obs_encoder_train,
+                sampler_policy=sampler_policy,
+                vf=vf,
+                gae_lambda=args.ppo_gae_lambda,
+                ppo_clip=args.ppo_clip,
 
-            env_name='maze',
-            algo='sac',
-            env_spec=env.spec,
-            option_policy=option_policy,     # training policy (expects phi)
-            traj_encoder=traj_encoder_train, # kept for snapshot compat; NOT used for double encoding
-            skill_dynamics=skill_dynamics,
-            dist_predictor=dist_predictor,
-            dual_lam=dual_lam,
-            qf1=qf1,
-            qf2=qf2,
-            log_alpha=log_alpha,
-            optimizer=optimizer,
-            alpha=args.alpha,
-            tau=args.sac_tau,
-            scale_reward=args.sac_scale_reward,
-            target_coef=args.sac_target_coef,
-            replay_buffer=replay_buffer,
-            min_buffer_size=args.sac_min_buffer_size,
-            discount=args.sac_discount,
-            max_path_length=args.max_path_length,
-            n_epochs_per_eval=args.n_epochs_per_eval,
-            n_epochs_per_log=args.n_epochs_per_log,
-            n_epochs_per_tb=args.n_epochs_per_log,
-            n_epochs_per_save=args.n_epochs_per_save,
-            n_epochs_per_pt_save=args.n_epochs_per_pt_save,
-            n_epochs_per_pkl_update=args.n_epochs_per_pkl_update,
-            dim_option=0,
-            num_random_trajectories=args.num_random_trajectories,
-            num_video_repeats=args.num_video_repeats,
-            eval_record_video=args.eval_record_video,
-            video_skip_frames=1,
-            eval_plot_axis=args.eval_plot_axis,
-            name='sac',
-            device=device_train,
-            sample_cpu=args.sample_cpu,
-            num_train_per_epoch=1,
-            trans_optimization_epochs=args.trans_optimization_epochs,
-        )
+                env_name='maze',
+                algo='ppo',
+                env_spec=env.spec,
+                option_policy=option_policy,
+                traj_encoder=traj_encoder_train,
+                skill_dynamics=skill_dynamics,
+                dist_predictor=dist_predictor,
+                dual_lam=dual_lam,
+                optimizer=optimizer,
+                alpha=args.alpha,
+                discount=args.sac_discount,
+                max_path_length=args.max_path_length,
+                n_epochs_per_eval=args.n_epochs_per_eval,
+                n_epochs_per_log=args.n_epochs_per_log,
+                n_epochs_per_tb=args.n_epochs_per_log,
+                n_epochs_per_save=args.n_epochs_per_save,
+                n_epochs_per_pt_save=args.n_epochs_per_pt_save,
+                n_epochs_per_pkl_update=args.n_epochs_per_pkl_update,
+                dim_option=0,
+                num_random_trajectories=args.num_random_trajectories,
+                num_video_repeats=args.num_video_repeats,
+                eval_record_video=args.eval_record_video,
+                video_skip_frames=1,
+                eval_plot_axis=args.eval_plot_axis,
+                name='ppo',
+                device=device_train,
+                sample_cpu=args.sample_cpu,
+                num_train_per_epoch=1,
+                trans_optimization_epochs=args.trans_optimization_epochs,
+            )
+        else:  # SAC
+            algo = SACWithEncoding(
+                obs_encoder_train=obs_encoder_train,
+                sampler_policy=sampler_policy,
+
+                env_name='maze',
+                algo='sac',
+                env_spec=env.spec,
+                option_policy=option_policy,     # training policy (expects phi)
+                traj_encoder=traj_encoder_train, # kept for snapshot compat; NOT used for double encoding
+                skill_dynamics=skill_dynamics,
+                dist_predictor=dist_predictor,
+                dual_lam=dual_lam,
+                qf1=qf1,
+                qf2=qf2,
+                log_alpha=log_alpha,
+                optimizer=optimizer,
+                alpha=args.alpha,
+                tau=args.sac_tau,
+                scale_reward=args.sac_scale_reward,
+                target_coef=args.sac_target_coef,
+                replay_buffer=replay_buffer,
+                min_buffer_size=args.sac_min_buffer_size,
+                discount=args.sac_discount,
+                max_path_length=args.max_path_length,
+                n_epochs_per_eval=args.n_epochs_per_eval,
+                n_epochs_per_log=args.n_epochs_per_log,
+                n_epochs_per_tb=args.n_epochs_per_log,
+                n_epochs_per_save=args.n_epochs_per_save,
+                n_epochs_per_pt_save=args.n_epochs_per_pt_save,
+                n_epochs_per_pkl_update=args.n_epochs_per_pkl_update,
+                dim_option=0,
+                num_random_trajectories=args.num_random_trajectories,
+                num_video_repeats=args.num_video_repeats,
+                eval_record_video=args.eval_record_video,
+                video_skip_frames=1,
+                eval_plot_axis=args.eval_plot_axis,
+                name='sac',
+                device=device_train,
+                sample_cpu=args.sample_cpu,
+                num_train_per_epoch=1,
+                trans_optimization_epochs=args.trans_optimization_epochs,
+            )
     else:
         # no encoder: sampler policy is the real policy
         class DummyModule(torch.nn.Module):
@@ -559,9 +741,46 @@ def run(ctxt=None):
 
         traj_encoder = DummyModule()
 
-        algo = SAC(
-            env_name='maze',
-            algo='sac',
+        if args.algo == 'ppo':
+            algo = PPOWrapper(
+                vf=vf,
+                gae_lambda=args.ppo_gae_lambda,
+                ppo_clip=args.ppo_clip,
+
+                env_name='maze',
+                algo='ppo',
+                env_spec=env.spec,
+                option_policy=option_policy,
+                traj_encoder=traj_encoder,
+                skill_dynamics=skill_dynamics,
+                dist_predictor=dist_predictor,
+                dual_lam=dual_lam,
+                optimizer=optimizer,
+                alpha=args.alpha,
+                discount=args.sac_discount,
+                max_path_length=args.max_path_length,
+                n_epochs_per_eval=args.n_epochs_per_eval,
+                n_epochs_per_log=args.n_epochs_per_log,
+                n_epochs_per_tb=args.n_epochs_per_log,
+                n_epochs_per_save=args.n_epochs_per_save,
+                n_epochs_per_pt_save=args.n_epochs_per_pt_save,
+                n_epochs_per_pkl_update=args.n_epochs_per_pkl_update,
+                dim_option=0,
+                num_random_trajectories=args.num_random_trajectories,
+                num_video_repeats=args.num_video_repeats,
+                eval_record_video=args.eval_record_video,
+                video_skip_frames=1,
+                eval_plot_axis=args.eval_plot_axis,
+                name='ppo',
+                device=device_train,
+                sample_cpu=args.sample_cpu,
+                num_train_per_epoch=1,
+                trans_optimization_epochs=args.trans_optimization_epochs,
+            )
+        else:  # SAC
+            algo = SAC(
+                env_name='maze',
+                algo='sac',
             env_spec=env.spec,
             option_policy=option_policy,
             traj_encoder=traj_encoder,
