@@ -429,9 +429,9 @@ def get_argparser():
 
     parser.add_argument('--use_metra_rep', type=int, default=0, choices=[0, 1])
     parser.add_argument('--metra_encoder_path', type=str, default="exp/metra_maze/sd002_s_2915598.0.1765508145_maze_metra")
-    ## default maze env, 2d option: exp/metra_maze/sd002_s_2915598.0.1765508145_maze_metra
+    ## default maze env, 2d option: exp/metra_maze/sd002_s_2915598.0.1765508145_maze_metra ## used as default
     ## default maze env, 5d option: exp/metra_maze/sd003_s_2937990.0.1765675459_maze_metra
-    ## noisy env with noise 100, 2d option: exp/metra_maze_noisy_env/sd007_s_3002967.0.1765767873_maze_metra
+    ## noisy env with noise 100, 2d option: exp/metra_maze_noisy_env/sd007_s_3003049.0.1765822188_maze_metra (5000 checkpoint)
     ## noisy env with noise 20, 2d option: exp/metra_maze_noisy_env/sd000_s_2223621.0.1762872180_maze_metra
     
     # Environment noise (MazeEnv)
@@ -440,7 +440,7 @@ def get_argparser():
     parser.add_argument('--maze_noise_range', type=float, default=None)
     parser.add_argument('--maze_noise_distribution', type=str, default='gaussian', choices=['uniform', 'gaussian'])
     parser.add_argument('--maze_noise_std', type=float, default=None)
-    parser.add_argument('--maze_noise_memory', type=int, default=0, choices=[0, 1])
+    parser.add_argument('--maze_noise_memory', type=int, default=1, choices=[0, 1])
     parser.add_argument('--maze_noise_memory_std', type=float, default=None)
 
         
@@ -469,6 +469,13 @@ def run(ctxt=None):
         make_maze_env,
         max_path_length=max_path_length,
         action_range=args.action_range,
+        add_noise_dim=bool(args.maze_add_noise_dim),
+        num_noise_dims=args.num_noise_dims,
+        noise_range=args.maze_noise_range,
+        noise_distribution=args.maze_noise_distribution,
+        noise_std=args.maze_noise_std,
+        noise_memory=bool(args.maze_noise_memory),
+        noise_memory_std=args.maze_noise_memory_std,
     )
     env = contextualized_make_env()
 

@@ -29,7 +29,8 @@ def parse_debug_log(folder_path):
     params = {
         'use_metra_rep': None,
         'maze_add_noise_dim': None,
-        'maze_noise_std': None
+        'maze_noise_std': None,
+        'num_noise_dims': None
     }
     
     if not os.path.exists(debug_path):
@@ -45,6 +46,7 @@ def parse_debug_log(folder_path):
                     use_metra_match = re.search(r'use_metra_rep=(\d+)', line)
                     maze_noise_dim_match = re.search(r'maze_add_noise_dim=(\d+)', line)
                     maze_noise_std_match = re.search(r'maze_noise_std=([\d.]+)', line)
+                    num_noise_dims_match = re.search(r'num_noise_dims=(\d+)', line)
                     
                     if use_metra_match:
                         params['use_metra_rep'] = int(use_metra_match.group(1))
@@ -52,6 +54,8 @@ def parse_debug_log(folder_path):
                         params['maze_add_noise_dim'] = int(maze_noise_dim_match.group(1))
                     if maze_noise_std_match:
                         params['maze_noise_std'] = float(maze_noise_std_match.group(1))
+                    if num_noise_dims_match:
+                        params['num_noise_dims'] = int(num_noise_dims_match.group(1))
                     break
     except Exception as e:
         print(f"Warning: Error reading {debug_path}: {e}")
@@ -109,8 +113,14 @@ def extract_run_name(folder_path):
         label_parts.append("encoder")
     
     # Add noise info if maze_add_noise_dim == 1
-    if params['maze_add_noise_dim'] == 1 and params['maze_noise_std'] is not None:
-        label_parts.append(f"noise_std={params['maze_noise_std']:.1f}")
+    if params['maze_add_noise_dim'] == 1:
+        noise_parts = []
+        if params['num_noise_dims'] is not None:
+            noise_parts.append(f"dims={params['num_noise_dims']}")
+        if params['maze_noise_std'] is not None:
+            noise_parts.append(f"std={params['maze_noise_std']:.1f}")
+        if noise_parts:
+            label_parts.append(f"noise({', '.join(noise_parts)})")
     
     # If no parameters found, fallback to timestamp ID
     if not label_parts:

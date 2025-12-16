@@ -81,6 +81,7 @@ def make_env(args: argparse.Namespace, max_path_length: int) -> Any:
             max_path_length=max_path_length,
             action_range=0.2,
             add_noise_dim=bool(args.maze_add_noise_dim),
+            num_noise_dims=args.num_noise_dims,
             noise_range=args.maze_noise_range,
             noise_distribution=args.maze_noise_distribution,
             noise_std=args.maze_noise_std,
@@ -257,6 +258,7 @@ def get_argparser():
         'ant_nav_prime', 'half_cheetah_hurdle', 'half_cheetah_goal', 'dmc_quadruped_goal', 'dmc_humanoid_goal'
     ])
     parser.add_argument('--maze_add_noise_dim', type=int, default=0, choices=[0, 1], help='Set to 1 to append the random noise observation dimension in MazeEnv.')
+    parser.add_argument('--num_noise_dims', type=int, default=1)
     parser.add_argument('--maze_noise_range', type=float, default=None, help='Optional range for the MazeEnv noise dimension; defaults to the action range when omitted (uniform noise only).')
     parser.add_argument('--maze_noise_distribution', type=str, default='gaussian', choices=['uniform', 'gaussian'], help='Distribution to sample the MazeEnv noise dimension from.')
     parser.add_argument('--maze_noise_std', type=float, default=20.0, help='Standard deviation for gaussian Maze noise. Falls back to maze_noise_range or action_range if set to None.')

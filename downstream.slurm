@@ -35,22 +35,25 @@ nvidia-smi
 
 # # Configs
 job_name=downstream_sac
-seed=104
-
-# python3 -u -m run.train_sac_maze --run_group $job_name \
-#                                 --maze_add_noise_dim 1\
-#                                 --maze_noise_std 100.0 \
-#                                 --num_noise_dims 5 \
-#                                 --seed $seed \
-
-# python3 -u -m run.old_train_sac --run_group $job_name \
-#                                 --seed $seed \
+seed=117
 
 python3 -u -m run.train_downstream_maze --run_group $job_name \
+                                --maze_add_noise_dim 1\
+                                --maze_noise_std 100.0 \
+                                --maze_noise_memory 1 \
                                 --seed $seed \
+                                # --use_metra_rep 1 \
+                                # --metra_encoder_path  exp/metra_maze_noisy_env/sd007_s_3003049.0.1765822188_maze_metra \
+
+                                                                # --num_noise_dims 5 \
+
+# encoder noise 100 : exp/metra_maze_noisy_env/sd007_s_3003049.0.1765822188_maze_metra 
+# encoder noise 20 : exp/metra_maze_noisy_env/sd000_s_2223621.0.1762872180_maze_metra
+# python3 -u -m run.train_downstream_maze --run_group $job_name \
+#                                 --seed $seed \
 
 
                                
-# python3 -u -m run.train_sac_maze --run_group $job_name \
+# python3 -u -m run.train_downstream_maze --run_group $job_name \
 #                                  --seed $seed \
 #                                  --use_metra_rep 1 \

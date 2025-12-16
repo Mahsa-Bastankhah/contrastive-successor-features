@@ -62,8 +62,10 @@ class MazeEnv(gym.Env):
 
         self.seed()
         self._last_observation = None
+        self._total_steps = 0  # Track total steps across episodes for debug printing
 
     def reset(self):
+        print(f"[MazeEnv DEBUG] Environment RESET called. Previous total steps: {self._total_steps}")
         self._cur_step = 0
         self._state = np.zeros(2, dtype=np.float32)
         self._current_noise = None
@@ -76,10 +78,16 @@ class MazeEnv(gym.Env):
         state_before = self._state.copy()
         obsbefore = self._last_observation if self._noise_enabled else state_before.copy()
         self._cur_step += 1
+        self._total_steps += 1
         self._state = self._state + action
         state_after = self._state.copy()
         obsafter = self._create_observation(state_after)
         self._last_observation = obsafter
+        
+        # Debug print every 100 steps
+        if self._total_steps % 100 == 0:
+            print(f"[MazeEnv Debug] Step {self._total_steps}: state={state_after}, obs={obsafter}")
+        
         done = self._cur_step >= self.max_path_length
         
         # Compute reward based on mode
@@ -91,10 +99,15 @@ class MazeEnv(gym.Env):
             if distance < 1:
                 reward += 10
                 done = True
+                print(f"[MazeEnv DEBUG] GOAL REACHED! Episode done. Distance={distance:.3f}, step={self._cur_step}")
             
         else:
             # Original reward: x-axis movement
             reward = state_after[0] - state_before[0]
+        
+        # Debug print when done=True
+        if done and self._cur_step >= self.max_path_length:
+            print(f"[MazeEnv DEBUG] MAX PATH LENGTH reached. Episode done. step={self._cur_step}/{self.max_path_length}")
         
         return obsafter, reward, done, {
             'coordinates': state_before,

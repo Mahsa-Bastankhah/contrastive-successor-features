@@ -3,7 +3,7 @@
 #SBATCH --cpus-per-task=1         
 #SBATCH --mem-per-cpu=8G               
 #SBATCH --gres=gpu:1       
-#SBATCH --time=3:00:00                                   
+#SBATCH --time=1:00:00                                   
 #SBATCH --mail-user=mb6458@princeton.edu
 #SBATCH --account=eysenbach
 
@@ -85,13 +85,14 @@ python3 -u -m run.train --run_group $job_name \
                         --sac_max_buffer_size 1000000 \
                         --algo metra \
                         --discrete 0 \
-                        --dim_option 5 \
+                        --dim_option 2 \
                         --eval_goal_metrics 1 \
                         --model_master_num_layers 6 \
                         --goal_range 50 \
                         --turn_off_dones 1 \
-                        # --maze_add_noise_dim 1 \
-                        # --maze_noise_memory 1 
+                        --maze_add_noise_dim 1 \
+                        --maze_noise_memory 1 \
+                        --num_noise_dims 5 \
 
 #
 #       --maze_memoryless_z_has_memory 1 \
