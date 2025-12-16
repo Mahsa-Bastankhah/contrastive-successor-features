@@ -2,7 +2,8 @@
 #SBATCH --job-name=csf                          
 #SBATCH --cpus-per-task=1         
 #SBATCH --mem-per-cpu=8G               
-#SBATCH --gres=gpu:1       
+#SBATCH --gres=gpu:1   
+#SBATCH --partition=mig    
 #SBATCH --time=1:00:00                                   
 #SBATCH --mail-user=mb6458@princeton.edu
 #SBATCH --account=eysenbach
@@ -35,15 +36,16 @@ nvidia-smi
 
 # # Configs
 job_name=downstream_sac
-seed=117
+seed=2
 
 python3 -u -m run.train_downstream_maze --run_group $job_name \
                                 --maze_add_noise_dim 1\
-                                --maze_noise_std 100.0 \
+                                --maze_noise_std 20.0 \
                                 --maze_noise_memory 1 \
+                                --num_noise_dims 5 \
                                 --seed $seed \
                                 # --use_metra_rep 1 \
-                                # --metra_encoder_path  exp/metra_maze_noisy_env/sd007_s_3003049.0.1765822188_maze_metra \
+                                # --metra_encoder_path   exp/metra_maze_noisy_env/sd007_s_3003049.0.1765822188_maze_metra  \
 
                                                                 # --num_noise_dims 5 \
 

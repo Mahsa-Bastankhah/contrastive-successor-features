@@ -1070,9 +1070,14 @@ class METRA(IOD):
             eval_option_metrics.update(clustering_metrics)
             
             # Report noise dimension invariance
+            # Get num_noise_dims from environment if available
+            env_unwrapped = runner._env.unwrapped
+            num_noise_dims = getattr(env_unwrapped, '_num_noise_dims', 1)  # Default to 1 for backward compatibility
+            
             invariance_metrics = report_noise_dimension_invariance(
                 self.traj_encoder, self.device, env_name=self.env_name,
-                epoch=runner.step_itr, num_samples=10, num_varied=10
+                epoch=runner.step_itr, num_samples=10, num_varied=10,
+                num_noise_dims=num_noise_dims
             )
             eval_option_metrics.update(invariance_metrics)
             

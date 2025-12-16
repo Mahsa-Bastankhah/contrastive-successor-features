@@ -31,6 +31,11 @@ def get_exp_name(args: argparse.Namespace, g_start_time: int):
     exp_name += f'{g_start_time}'
 
     exp_name += '_' + args.env
+    
+    # Add noise dimension suffix if enabled
+    if hasattr(args, 'maze_add_noise_dim') and args.maze_add_noise_dim:
+        exp_name += '_noisy_env'
+    
     exp_name += '_' + args.algo
 
     return exp_name, exp_name_prefix
@@ -49,7 +54,10 @@ def get_log_dir(args: argparse.Namespace, g_start_time: int, EXP_DIR: str) -> An
     exp_name, exp_name_prefix = get_exp_name(args, g_start_time)
     assert len(exp_name) <= os.pathconf('/', 'PC_NAME_MAX')
     # Resolve symlinks to prevent runs from crashing in case of home nfs crashing.
-    log_dir = os.path.realpath(os.path.join(EXP_DIR, args.run_group, exp_name))
+    run_group = args.run_group
+    if hasattr(args, 'maze_add_noise_dim') and args.maze_add_noise_dim:
+        run_group += '_noisy_env'
+    log_dir = os.path.realpath(os.path.join(EXP_DIR, run_group, exp_name))
     assert not os.path.exists(log_dir), f'The following path already exists: {log_dir}'
 
     return log_dir

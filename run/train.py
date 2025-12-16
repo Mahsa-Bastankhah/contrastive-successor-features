@@ -87,6 +87,7 @@ def make_env(args: argparse.Namespace, max_path_length: int) -> Any:
             noise_std=args.maze_noise_std,
             noise_memory=bool(args.maze_noise_memory),
             noise_memory_std=args.maze_noise_memory_std,
+            goal_reward= False,
         )
     elif args.env == 'maze_controlable_z':
         from envs.maze_controlable_z_env import MazeControlableZEnv
@@ -95,6 +96,7 @@ def make_env(args: argparse.Namespace, max_path_length: int) -> Any:
             action_range=0.2,
             action_range_z=args.maze_controlable_z_action_range_z,
             z_has_memory=bool(args.maze_controlable_z_has_memory),
+            goal_reward= False,
         )
     elif args.env == 'half_cheetah':
         from envs.mujoco.half_cheetah_env import HalfCheetahEnv

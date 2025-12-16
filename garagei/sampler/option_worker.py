@@ -66,7 +66,7 @@ class OptionWorker(DefaultWorker):
 
     def start_rollout(self):
         """Begin a new rollout."""
-        print(f"[OptionWorker DEBUG] Starting NEW ROLLOUT (start_rollout called)")
+        #print(f"[OptionWorker DEBUG] Starting NEW ROLLOUT (start_rollout called)")
         if 'goal' in self._cur_extra_keys:
             goal = self._cur_extras[self._cur_extra_idx]['goal']
             reset_kwargs = {'goal': goal}
@@ -136,8 +136,8 @@ class OptionWorker(DefaultWorker):
                 next_o, r, d, env_info = self.env.step(a)
             
             # Debug print when done=True is received from environment
-            if d:
-                print(f"[OptionWorker DEBUG] Received done=True from env at path_length={self._path_length}, reward={r:.3f}")
+            #if d:
+            #    print(f"[OptionWorker DEBUG] Received done=True from env at path_length={self._path_length}, reward={r:.3f}")
 
             if self.goal_rep is not None:
                 self._observations.append(np.concatenate([self._prev_obs[..., :self.obs_dim], self.goal], axis=-1))
@@ -164,9 +164,10 @@ class OptionWorker(DefaultWorker):
                     next_o = np.concatenate([obs, self.goal_rep], axis=-1)
                 self._prev_obs = next_o
                 return False
-            else:
-                print(f"[OptionWorker DEBUG] Episode ENDING due to done=True. Total path_length={self._path_length}")
-        print(f"[OptionWorker DEBUG] Episode ENDING (max_path_length or done). Final path_length={self._path_length}, terminal forced to True")
+        #  else:
+        #        print(f"[OptionWorker DEBUG] Episode ENDING due to done=True. Total path_length={self._path_length}")
+        #print(f"[OptionWorker DEBUG] Episode ENDING (max_path_length or done). Final path_length={self._path_length}, terminal forced to True")
+        
         self._terminals[-1] = True
         self._lengths.append(self._path_length)
         if self.goal_rep is not None:

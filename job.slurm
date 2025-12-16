@@ -1,11 +1,12 @@
 #!/bin/bash
-#SBATCH --job-name=csf                          
+#SBATCH --job-name=csf-encoder-training                          
 #SBATCH --cpus-per-task=1         
-#SBATCH --mem-per-cpu=8G               
-#SBATCH --gres=gpu:1       
+#SBATCH --mem-per-cpu=8G 
+#SBATCH --gres=gpu:1   
 #SBATCH --time=1:00:00                                   
 #SBATCH --mail-user=mb6458@princeton.edu
 #SBATCH --account=eysenbach
+
 
 module purge
 
@@ -68,7 +69,7 @@ nvidia-smi
 
 # Configs
 job_name=metra_maze
-seed=3
+seed=10
 
 # Run command
 python3 -u -m run.train --run_group $job_name \
@@ -91,8 +92,9 @@ python3 -u -m run.train --run_group $job_name \
                         --goal_range 50 \
                         --turn_off_dones 1 \
                         --maze_add_noise_dim 1 \
-                        --maze_noise_memory 1 \
                         --num_noise_dims 5 \
+                        --maze_noise_memory 1 \
+                        --maze_noise_std 100 \
 
 #
 #       --maze_memoryless_z_has_memory 1 \

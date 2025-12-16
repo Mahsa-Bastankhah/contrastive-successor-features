@@ -165,14 +165,15 @@ def report_noise_dimension_invariance(
     epoch: int,
     num_samples: int = 10,
     num_varied: int = 10,
-    coord_range: float = 20.0
+    coord_range: float = 20.0,
+    num_noise_dims: int = 1
 ) -> Dict[str, Any]:
-    """Analyze encoder sensitivity to each input dimension.
+    """Analyze encoder sensitivity to position vs each noise dimension.
     
-    Tests three scenarios:
-    1. Fix (x,y), vary z - tests if encoder is invariant to z
-    2. Fix (y,z), vary x - tests encoder sensitivity to x  
-    3. Fix (x,z), vary y - tests encoder sensitivity to y
+    Tests scenarios:
+    1. For each noise dimension: Fix (x,y) and other noise dims, vary this noise dim
+    2. Fix (y, all noise), vary x - tests encoder sensitivity to x  
+    3. Fix (x, all noise), vary y - tests encoder sensitivity to y
     
     Args:
         traj_encoder: The trajectory encoder network (phi)
@@ -182,6 +183,7 @@ def report_noise_dimension_invariance(
         num_samples: Number of fixed coordinate pairs to sample
         num_varied: Number of variations per fixed pair
         coord_range: Range for coordinate sampling
+        num_noise_dims: Number of noise dimensions in the observation
         
     Returns:
         Dictionary containing dimension sensitivity metrics
@@ -192,43 +194,75 @@ def report_noise_dimension_invariance(
     import torch
     
     results = {}
+    obs_dim = 2 + num_noise_dims  # x, y + noise dimensions
     
-    # ========== Test 1: Fix (x,y), vary z ==========
+    # Helper to create observation with x, y and random noise
+    def create_obs(x, y, fixed_noise=None):
+        """Create observation [x, y, noise_1, ..., noise_n]"""
+        if fixed_noise is None:
+            noise = np.random.uniform(-coord_range, coord_range, size=num_noise_dims)
+        else:
+            noise = fixed_noise
+        return np.concatenate([[x, y], noise]).astype(np.float32)
+    
     print(f"\n[Epoch {epoch}] Dimension Sensitivity Analysis:")
     print("=" * 80)
+    print(f"  Observation dim: {obs_dim} (2 position + {num_noise_dims} noise)")
     
-    xy_fixed = np.random.uniform(-coord_range, coord_range, size=(num_samples, 2))
-    z_variance_per_xy = []
+    # ========== Test 1: For each noise dim, fix (x,y) and other noise, vary this noise ==========
+    noise_variances = []  # Store variance for each noise dimension
     
-    for x, y in xy_fixed:
-        z_values = np.random.uniform(-coord_range, coord_range, size=num_varied)
-        reps = []
+    for noise_idx in range(num_noise_dims):
+        xy_fixed = np.random.uniform(-coord_range, coord_range, size=(num_samples, 2))
+        variance_per_xy = []
         
-        for z in z_values:
-            state = np.array([x, y, z], dtype=np.float32)
-            with torch.no_grad():
-                state_tensor = torch.from_numpy(state).unsqueeze(0).to(device)
-                phi = traj_encoder(state_tensor).mean
-                phi_np = phi.detach().cpu().numpy()[0]
-            reps.append(phi_np)
+        for x, y in xy_fixed:
+            # Fix x, y and all noise dims except the current one
+            fixed_noise_base = np.random.uniform(-coord_range, coord_range, size=num_noise_dims)
+            noise_values = np.random.uniform(-coord_range, coord_range, size=num_varied)
+            reps = []
+            
+            for noise_val in noise_values:
+                # Vary only the noise_idx-th noise dimension
+                noise = fixed_noise_base.copy()
+                noise[noise_idx] = noise_val
+                state = create_obs(x, y, noise)
+                with torch.no_grad():
+                    state_tensor = torch.from_numpy(state).unsqueeze(0).to(device)
+                    phi = traj_encoder(state_tensor).mean
+                    phi_np = phi.detach().cpu().numpy()[0]
+                reps.append(phi_np)
+            
+            reps = np.array(reps)
+            cov_matrix = np.cov(reps.T)
+            trace = np.trace(cov_matrix)
+            variance_per_xy.append(trace)
         
-        reps = np.array(reps)
-        cov_matrix = np.cov(reps.T)
-        trace = np.trace(cov_matrix)
-        z_variance_per_xy.append(trace)
+        avg_variance = np.mean(variance_per_xy)
+        noise_variances.append(avg_variance)
+        results[f'VarianceVaryNoise{noise_idx}'] = avg_variance
+        tabular.record(f'Eval/VarianceVaryNoise{noise_idx}', avg_variance)
     
-    avg_variance_vary_z = np.mean(z_variance_per_xy)
+    # Average variance across all noise dimensions
+    avg_variance_vary_noise = np.mean(noise_variances)
+    results['VarianceVaryNoiseAvg'] = avg_variance_vary_noise
+    tabular.record('Eval/VarianceVaryNoiseAvg', avg_variance_vary_noise)
     
-    # ========== Test 2: Fix (y,z), vary x ==========
-    yz_fixed = np.random.uniform(-coord_range, coord_range, size=(num_samples, 2))
-    x_variance_per_yz = []
+    # ========== Test 2: Fix (y, noise), vary x ==========
+    y_noise_fixed = []
+    for _ in range(num_samples):
+        y = np.random.uniform(-coord_range, coord_range)
+        noise = np.random.uniform(-coord_range, coord_range, size=num_noise_dims)
+        y_noise_fixed.append((y, noise))
     
-    for y, z in yz_fixed:
+    x_variance_per_y_noise = []
+    
+    for y, noise in y_noise_fixed:
         x_values = np.random.uniform(-coord_range, coord_range, size=num_varied)
         reps = []
         
         for x in x_values:
-            state = np.array([x, y, z], dtype=np.float32)
+            state = create_obs(x, y, noise)
             with torch.no_grad():
                 state_tensor = torch.from_numpy(state).unsqueeze(0).to(device)
                 phi = traj_encoder(state_tensor).mean
@@ -238,20 +272,25 @@ def report_noise_dimension_invariance(
         reps = np.array(reps)
         cov_matrix = np.cov(reps.T)
         trace = np.trace(cov_matrix)
-        x_variance_per_yz.append(trace)
+        x_variance_per_y_noise.append(trace)
     
-    avg_variance_vary_x = np.mean(x_variance_per_yz)
+    avg_variance_vary_x = np.mean(x_variance_per_y_noise)
     
-    # ========== Test 3: Fix (x,z), vary y ==========
-    xz_fixed = np.random.uniform(-coord_range, coord_range, size=(num_samples, 2))
-    y_variance_per_xz = []
+    # ========== Test 3: Fix (x, noise), vary y ==========
+    x_noise_fixed = []
+    for _ in range(num_samples):
+        x = np.random.uniform(-coord_range, coord_range)
+        noise = np.random.uniform(-coord_range, coord_range, size=num_noise_dims)
+        x_noise_fixed.append((x, noise))
     
-    for x, z in xz_fixed:
+    y_variance_per_x_noise = []
+    
+    for x, noise in x_noise_fixed:
         y_values = np.random.uniform(-coord_range, coord_range, size=num_varied)
         reps = []
         
         for y in y_values:
-            state = np.array([x, y, z], dtype=np.float32)
+            state = create_obs(x, y, noise)
             with torch.no_grad():
                 state_tensor = torch.from_numpy(state).unsqueeze(0).to(device)
                 phi = traj_encoder(state_tensor).mean
@@ -261,45 +300,61 @@ def report_noise_dimension_invariance(
         reps = np.array(reps)
         cov_matrix = np.cov(reps.T)
         trace = np.trace(cov_matrix)
-        y_variance_per_xz.append(trace)
+        y_variance_per_x_noise.append(trace)
     
-    avg_variance_vary_y = np.mean(y_variance_per_xz)
+    avg_variance_vary_y = np.mean(y_variance_per_x_noise)
     
     # Store results
-    results['VarianceVaryZ'] = avg_variance_vary_z
     results['VarianceVaryX'] = avg_variance_vary_x
     results['VarianceVaryY'] = avg_variance_vary_y
     
-    tabular.record('Eval/VarianceVaryZ', avg_variance_vary_z)
     tabular.record('Eval/VarianceVaryX', avg_variance_vary_x)
     tabular.record('Eval/VarianceVaryY', avg_variance_vary_y)
     
     # Print results
     print(f"  Sampled {num_samples} fixed coordinate pairs with {num_varied} variations each")
     print()
-    print(f"  Variance when varying Z (fixed x,y): {avg_variance_vary_z:.6f}")
-    print(f"  Variance when varying X (fixed y,z): {avg_variance_vary_x:.6f}")
-    print(f"  Variance when varying Y (fixed x,z): {avg_variance_vary_y:.6f}")
+    
+    # Print variance for each noise dimension
+    print(f"  Variance when varying each Noise dimension (fixed x,y):")
+    for noise_idx, var in enumerate(noise_variances):
+        print(f"    Noise[{noise_idx}]: {var:.6f}")
+    print(f"    Average:    {avg_variance_vary_noise:.6f}")
     print()
     
-    # Compute ratios
+    print(f"  Variance when varying X (fixed y,noise):    {avg_variance_vary_x:.6f}")
+    print(f"  Variance when varying Y (fixed x,noise):    {avg_variance_vary_y:.6f}")
+    print()
+    
+    # Compute ratios using average noise variance
     if avg_variance_vary_x > 0:
-        ratio_z_to_x = avg_variance_vary_z / avg_variance_vary_x
-        print(f"  Ratio Z/X: {ratio_z_to_x:.6f}  (lower = encoder more invariant to Z than X)")
-        results['RatioZtoX'] = ratio_z_to_x
-        tabular.record('Eval/RatioZtoX', ratio_z_to_x)
+        ratio_noise_to_x = avg_variance_vary_noise / avg_variance_vary_x
+        print(f"  Ratio NoiseAvg/X: {ratio_noise_to_x:.6f}  (lower = encoder more invariant to Noise than X)")
+        results['RatioNoiseToX'] = ratio_noise_to_x
+        tabular.record('Eval/RatioNoiseToX', ratio_noise_to_x)
     
     if avg_variance_vary_y > 0:
-        ratio_z_to_y = avg_variance_vary_z / avg_variance_vary_y
-        print(f"  Ratio Z/Y: {ratio_z_to_y:.6f}  (lower = encoder more invariant to Z than Y)")
-        results['RatioZtoY'] = ratio_z_to_y
-        tabular.record('Eval/RatioZtoY', ratio_z_to_y)
+        ratio_noise_to_y = avg_variance_vary_noise / avg_variance_vary_y
+        print(f"  Ratio NoiseAvg/Y: {ratio_noise_to_y:.6f}  (lower = encoder more invariant to Noise than Y)")
+        results['RatioNoiseToY'] = ratio_noise_to_y
+        tabular.record('Eval/RatioNoiseToY', ratio_noise_to_y)
+    
+    # Also compute per-noise-dimension ratios
+    for noise_idx, var in enumerate(noise_variances):
+        if avg_variance_vary_x > 0:
+            ratio = var / avg_variance_vary_x
+            results[f'RatioNoise{noise_idx}ToX'] = ratio
+            tabular.record(f'Eval/RatioNoise{noise_idx}ToX', ratio)
+        if avg_variance_vary_y > 0:
+            ratio = var / avg_variance_vary_y
+            results[f'RatioNoise{noise_idx}ToY'] = ratio
+            tabular.record(f'Eval/RatioNoise{noise_idx}ToY', ratio)
     
     print()
     print("  Interpretation:")
-    print("  - Low variance when varying Z = encoder is invariant to noise dimension")
+    print("  - Low variance when varying Noise = encoder is invariant to noise dimensions")
     print("  - High variance when varying X,Y = encoder is sensitive to position")
-    print("  - Ideal: Variance(Z) << Variance(X) and Variance(Z) << Variance(Y)")
+    print("  - Ideal: Variance(Noise) << Variance(X) and Variance(Noise) << Variance(Y)")
     print("=" * 80 + "\n")
     
     return results
