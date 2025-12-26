@@ -9,7 +9,7 @@ python3 -u -m run.train --run_group $job_name \
                         --max_path_length 200 \
                         --seed $seed \
                         --traj_batch_size 8 \
-                        --n_parallel 4 \??
+                        --n_parallel 4 \
                         --eval_plot_axis -50 50 -50 50 \
                         --trans_optimization_epochs 50 \
                         --n_epochs_per_log 100 \

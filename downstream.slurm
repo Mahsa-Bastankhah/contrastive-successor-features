@@ -44,8 +44,8 @@ python3 -u -m run.train_downstream_maze --run_group $job_name \
                                 --maze_noise_memory 1 \
                                 --num_noise_dims 5 \
                                 --seed $seed \
-                                # --use_metra_rep 1 \
-                                # --metra_encoder_path   exp/metra_maze_noisy_env/sd007_s_3003049.0.1765822188_maze_metra  \
+                                --use_metra_rep 1 \
+                                --metra_encoder_path   exp/metra_maze_noisy_env/sd007_s_3003049.0.1765822188_maze_metra  \
 
                                                                 # --num_noise_dims 5 \
 
@@ -54,8 +54,3 @@ python3 -u -m run.train_downstream_maze --run_group $job_name \
 # python3 -u -m run.train_downstream_maze --run_group $job_name \
 #                                 --seed $seed \
 
-
-                               
-# python3 -u -m run.train_downstream_maze --run_group $job_name \
-#                                  --seed $seed \
-#                                  --use_metra_rep 1 \

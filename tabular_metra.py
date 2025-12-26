@@ -196,8 +196,13 @@ class TabularMETRA:
             # For maximizing reward, we do gradient ascent
             self.phi[s] -= self.lr_phi * z      # Decrease phi(s) in direction z
             self.phi[s_next] += self.lr_phi * z  # Increase phi(s') in direction z
-    
-
+            d = self.phi[s_next] - self.phi[s]
+            dn = np.linalg.norm(d) + 1e-8
+            if dn > 1.0:
+                m = 0.5 * (self.phi[s_next] + self.phi[s])
+                d_clipped = d / dn  # norm 1
+                self.phi[s]      = m - 0.5 * d_clipped
+                self.phi[s_next] = m + 0.5 * d_clipped
 
 
 def run_tabular_metra(
@@ -327,7 +332,116 @@ def run_tabular_metra(
     print("=" * 80)
     print("Training complete!")
     
-    return agent, episode_rewards
+    # Evaluate successor relation
+    successor_metrics = evaluate_successor_relation(agent, env, n_skills=5, traj_length=50, save_dir=save_dir)
+    
+    return agent, episode_rewards, successor_metrics
+
+
+def evaluate_successor_relation(agent, env, n_skills=5, traj_length=50, save_dir='tabular_metra_results'):
+    """Evaluate if phi(s_t) = phi(s_0) + t*z holds for learned representations.
+    
+    For a trajectory following skill z, we check if the relation holds:
+    phi(s_t) ≈ phi(s_0) + t*z
+    
+    Args:
+        agent: Trained agent
+        env: Environment
+        n_skills: Number of skills to test
+        traj_length: Length of trajectory
+        save_dir: Directory to save results
+        
+    Returns:
+        Dictionary with error metrics
+    """
+    print("\n" + "="*80)
+    print("Evaluating Successor Feature Relation: φ(s_t) = φ(s_0) + t*z")
+    print("="*80)
+    
+    all_errors = []
+    
+    for skill_idx in range(n_skills):
+        # Sample a skill
+        skill = agent.sample_skill()
+        
+        # Reset to a fixed starting position
+        start_pos = (5, 5)
+        state = env.state_to_index(start_pos)
+        phi_s0 = agent.phi[state].copy()
+        
+        # Collect trajectory
+        trajectory_errors = []
+        states_visited = [state]
+        
+        # Disable exploration for evaluation
+        old_epsilon = agent.epsilon
+        agent.epsilon = 0.0
+        
+        for t in range(1, traj_length + 1):
+            # Take greedy action
+            action = agent.select_action(state, skill, use_entropy=False)
+            next_state, _ = env.step(action)
+            
+            # Get actual phi(s_t)
+            phi_st = agent.phi[next_state]
+            
+            # Compute predicted phi(s_t) = phi(s_0) + t*z
+            phi_st_predicted = phi_s0 + t * skill
+            
+            # Compute error
+            error = np.linalg.norm(phi_st - phi_st_predicted)
+            trajectory_errors.append(error)
+            
+            states_visited.append(next_state)
+            state = next_state
+        
+        agent.epsilon = old_epsilon
+        
+        all_errors.append(trajectory_errors)
+        
+        # Print stats for this skill
+        mean_error = np.mean(trajectory_errors)
+        final_error = trajectory_errors[-1]
+        print(f"Skill {skill_idx + 1}: z = [{skill[0]:.3f}, {skill[1]:.3f}]")
+        print(f"  Mean error: {mean_error:.4f}, Final error (t={traj_length}): {final_error:.4f}")
+    
+    # Compute overall statistics
+    all_errors_flat = np.concatenate(all_errors)
+    print(f"\nOverall Statistics:")
+    print(f"  Mean error: {np.mean(all_errors_flat):.4f}")
+    print(f"  Std error: {np.std(all_errors_flat):.4f}")
+    print(f"  Max error: {np.max(all_errors_flat):.4f}")
+    print("="*80 + "\n")
+    
+    # Plot error over time
+    fig, ax = plt.subplots(1, 1, figsize=(10, 6))
+    
+    for i, errors in enumerate(all_errors):
+        timesteps = np.arange(1, len(errors) + 1)
+        ax.plot(timesteps, errors, alpha=0.7, label=f'Skill {i+1}', linewidth=2)
+    
+    # Plot mean
+    mean_errors = np.mean(all_errors, axis=0)
+    timesteps = np.arange(1, len(mean_errors) + 1)
+    ax.plot(timesteps, mean_errors, 'k--', linewidth=3, label='Mean', alpha=0.8)
+    
+    ax.set_xlabel('Timestep t', fontsize=12)
+    ax.set_ylabel('||φ(s_t) - [φ(s_0) + t*z]||', fontsize=12)
+    ax.set_title('Successor Feature Relation Error over Trajectory', fontsize=14)
+    ax.legend(loc='best')
+    ax.grid(True, alpha=0.3)
+    
+    plt.tight_layout()
+    plt.savefig(f'{save_dir}/successor_relation_error.png', dpi=150)
+    print(f"Saved successor relation error plot to {save_dir}/successor_relation_error.png")
+    plt.close()
+    
+    return {
+        'all_errors': all_errors,
+        'mean_error': np.mean(all_errors_flat),
+        'std_error': np.std(all_errors_flat),
+        'max_error': np.max(all_errors_flat)
+    }
 
 
 def visualize_skill_trajectories(agent, env, episode, save_dir, 
@@ -487,7 +601,7 @@ def plot_training_curves(episode_rewards, phi_norms, episode, save_dir):
     plt.close()
 if __name__ == '__main__':
     # Run experiment
-    agent, rewards = run_tabular_metra(
+    agent, rewards, successor_metrics = run_tabular_metra(
         n_episodes=20000,
         episode_length=10,
         grid_size=10,
@@ -504,3 +618,5 @@ if __name__ == '__main__':
     )
     
     print(f"\nFinal average reward (last 100 episodes): {np.mean(rewards[-100:]):.3f}")
+    print(f"Successor relation mean error: {successor_metrics['mean_error']:.4f}")
+

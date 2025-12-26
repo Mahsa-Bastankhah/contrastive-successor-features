@@ -80,5 +80,68 @@ Once experiments are running, they will be logged under the `exp` folder.
 > In addition, we found we needed 32GB of CPU memory (RAM) for all state-based experiments (Ant and HalfCheetah), while
 > we needed 40GB of CPU memory for all image-based experiments (Humanoid, Quadruped, Kitchen, Robobin).
 
+
+## Using MISL for Noise-Invariant Control
+
+This section explains how to train METRA or DIAYN in a noisy maze environment and evaluate their invariance to noise dimensions.
+
+### Step 1: Pretraining with Noise
+
+You can train either METRA or DIAYN in a noisy maze environment. Refer to [job.slurm](job.slurm) for example pretraining configurations.
+
+To enable noise in the environment, add the following flags to your training command:
+
+```bash
+--maze_add_noise_dim 1 \
+--num_noise_dims 1 \
+--maze_noise_memory 1 \
+--maze_noise_std 20
+```
+
+**Flag descriptions:**
+- `--num_noise_dims`: Number of noise dimensions to add (original maze is 2D)
+- `--maze_noise_memory`: Whether noise is correlated over time (1 = correlated, 0 = independent)
+- `--maze_noise_std`: Standard deviation of Gaussian noise
+
+See [job.slurm](job.slurm) for the complete specifications for METRA or DIAYN.
+
+**Monitoring training:** During training, results will be saved in corresponding subfolders inside the `/exp` folder.
+
+### Step 2: Downstream Task Evaluation
+
+Once pretraining is complete, you can evaluate the learned MISL representations on a downstream goal-reaching task.
+
+**Code location:**
+- Training script: [run/train_downstream_maze.py](run/train_downstream_maze.py)
+- SLURM script: [downstream.slurm](downstream.slurm)
+
+**Using METRA representations:**
+
+To use the pretrained METRA encoder, add these flags:
+
+```bash
+--use_metra_rep 1 \
+--metra_encoder_path exp/metra_maze_noisy_env/sd007_s_3003049.0.1765822188_maze_metra
+```
+
+This will feed the METRA representation as input to a SAC policy and value network that learns the goal-reaching task. The code will automatically use the latest checkpoint from the specified folder.
+
+**Configuring downstream environment noise:**
+
+By default, the downstream environment is noiseless. To add noise (same or different profile as pretraining):
+
+```bash
+--maze_add_noise_dim 1 \
+--maze_noise_std 20.0 \
+--maze_noise_memory 1 \
+--num_noise_dims 5
+```
+
+You can choose to use the same noise profile as pretraining or a different one to test generalization.
+
+**Monitoring downstream training:** A folder like `exp/sac_maze_seed*_*` will be created containing:
+- Plots of agent trajectories
+- Task progress metrics during training 
+
 ## Acknowledgements
 This code repo was built on the original [METRA repo](https://github.com/seohongpark/METRA).

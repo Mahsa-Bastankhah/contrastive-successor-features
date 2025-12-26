@@ -1053,11 +1053,16 @@ class METRA(IOD):
                 plot_z_actions_over_time,
                 compute_metra_rewards
             )
-    # Compute METRA intrinsic rewards for comparison with env rewards
+    # Compute intrinsic rewards (METRA or DIAYN) for comparison with env rewards
         metra_reward_metrics = compute_metra_rewards(
             random_trajectories, self.traj_encoder, self.device,
             epoch=runner.step_itr, unit_length=self.unit_length,
-            no_diff_in_rep=self.no_diff_in_rep
+            no_diff_in_rep=self.no_diff_in_rep,
+            inner=self.inner,
+            discrete=self.discrete,
+            dim_option=self.dim_option,
+            metra_mlp_rep=self.metra_mlp_rep,
+            f_encoder=self.f_encoder if self.metra_mlp_rep else None
         )
         eval_option_metrics.update(metra_reward_metrics)
 
@@ -1065,7 +1070,8 @@ class METRA(IOD):
             # Report representation clustering metrics
             clustering_metrics = report_representation_clustering(
                 random_trajectories, self.traj_encoder, self.device,
-                algo='metra', num_skills=self.dim_option, epoch=runner.step_itr
+                algo='metra', num_skills=self.dim_option, epoch=runner.step_itr,
+                inner=self.inner, discrete=self.discrete
             )
             eval_option_metrics.update(clustering_metrics)
             

@@ -17,7 +17,9 @@ def report_representation_clustering(
     device,
     algo: str,
     num_skills: int,
-    epoch: int
+    epoch: int,
+    inner: bool = True,
+    discrete: bool = False
 ) -> Dict[str, Any]:
     """Report in-cluster vs out-cluster variance of state representations.
     
@@ -25,13 +27,17 @@ def report_representation_clustering(
     the same trajectory vs states from different trajectories. Each trajectory
     corresponds to one skill execution.
     
+    For DIAYN with discrete skills, applies softmax to logits to get probability distributions.
+    
     Args:
         trajectories: List of trajectory dictionaries containing 'observations'
-        traj_encoder: The trajectory encoder network (phi)
+        traj_encoder: The trajectory encoder network (phi or q(z|s))
         device: torch device
         algo: Algorithm name (only runs for 'metra')
         num_skills: Number of skills/options (unused, kept for compatibility)
         epoch: Current training epoch
+        inner: If True, use METRA representations. If False, use DIAYN
+        discrete: Whether using discrete skills
         
     Returns:
         Dictionary containing clustering metrics for logging
@@ -67,6 +73,11 @@ def report_representation_clustering(
         with torch.no_grad():
             obs_tensor = torch.from_numpy(observations).float().to(device)
             phi = traj_encoder(obs_tensor).mean  # Shape: (path_length, phi_dim)
+            
+            # For DIAYN with discrete skills, apply softmax to logits to get probabilities
+            if not inner and discrete:
+                phi = torch.nn.functional.softmax(phi, dim=-1)
+            
             phi_np = phi.detach().cpu().numpy()
             traj_representations.append(phi_np)
     
@@ -451,36 +462,46 @@ def compute_metra_rewards(
     device,
     epoch: int,
     unit_length: bool = True,
-    no_diff_in_rep: bool = False
+    no_diff_in_rep: bool = False,
+    inner: bool = True,
+    discrete: bool = False,
+    dim_option: int = None,
+    metra_mlp_rep: bool = False,
+    f_encoder = None
 ) -> Dict[str, Any]:
-    """Compute METRA intrinsic rewards for evaluation trajectories.
+    """Compute intrinsic rewards for evaluation trajectories.
     
-    METRA reward is the inner product: r = (phi(s') - phi(s)) · z
-    where phi is the representation, s is current state, s' is next state, 
-    and z is the skill vector.
+    For METRA (inner=True): r = (phi(s') - phi(s)) · z
+    For DIAYN (inner=False): r = log q(z|s')
     
     This allows comparison between environment rewards (used in logging)
-    and METRA intrinsic rewards (used in training).
+    and intrinsic rewards (used in training).
     
     Args:
         trajectories: List of trajectory dictionaries
-        traj_encoder: The trajectory encoder network (phi)
+        traj_encoder: The trajectory encoder network (phi or q(z|s))
         device: torch device
         epoch: Current training epoch
         unit_length: Whether skills are unit length normalized
         no_diff_in_rep: If True, use phi(s) instead of phi(s')-phi(s)
+        inner: If True, use METRA (inner product). If False, use DIAYN
+        discrete: Whether using discrete skills
+        dim_option: Dimension of skill space
+        metra_mlp_rep: Whether using MLP representation (f_encoder)
+        f_encoder: MLP encoder for state transitions (if metra_mlp_rep=True)
         
     Returns:
-        Dictionary containing METRA reward statistics
+        Dictionary containing intrinsic reward statistics
     """
     import torch
     
-    print(f"\n[Epoch {epoch}] Computing METRA Intrinsic Rewards:")
+    algo_name = "METRA" if inner else "DIAYN"
+    print(f"\n[Epoch {epoch}] Computing {algo_name} Intrinsic Rewards:")
     print("=" * 80)
     
-    metra_returns = []
+    intrinsic_returns = []
     env_returns = []
-    metra_rewards_all = []
+    intrinsic_rewards_all = []
     
     for traj in trajectories:
         observations = traj['observations']  # Shape: (path_length, obs_dim)
@@ -494,85 +515,122 @@ def compute_metra_rewards(
             print(f"  Warning: No skill found in trajectory, skipping")
             continue
         
-        # Compute representations for all states
+        # Compute representations and rewards based on algorithm
         with torch.no_grad():
             obs_tensor = torch.from_numpy(observations).float().to(device)
-            phi = traj_encoder(obs_tensor).mean  # Shape: (path_length, phi_dim)
             
-            # Compute phi(s') - phi(s) for each transition
-            phi_s = phi[:-1]  # Current states
-            phi_s_next = phi[1:]  # Next states
-            
-            if no_diff_in_rep:
-                target_z = phi_s  # Just use phi(s)
+            if inner:
+                # METRA PATH
+                if metra_mlp_rep:
+                    # Use MLP encoder on (s, s') pairs
+                    phi = traj_encoder(obs_tensor).mean  # Dummy, just to avoid key errors
+                    
+                    obs_s = obs_tensor[:-1]  # Current states
+                    obs_s_next = obs_tensor[1:]  # Next states
+                    rep = f_encoder(obs_s, obs_s_next)  # Shape: (path_length-1, dim_option)
+                    
+                    skill_tensor = torch.from_numpy(skill).float().to(device)
+                    intrinsic_rewards = (rep * skill_tensor).sum(dim=1)
+                else:
+                    # Standard METRA: use trajectory encoder
+                    phi = traj_encoder(obs_tensor).mean  # Shape: (path_length, phi_dim)
+                    
+                    # Compute phi(s') - phi(s) for each transition
+                    phi_s = phi[:-1]  # Current states
+                    phi_s_next = phi[1:]  # Next states
+                    
+                    if no_diff_in_rep:
+                        target_z = phi_s  # Just use phi(s)
+                    else:
+                        target_z = phi_s_next - phi_s  # phi(s') - phi(s)
+                    
+                    # Normalize if using unit length and not no_diff_in_rep
+                    if unit_length and not no_diff_in_rep:
+                        target_z = target_z / (target_z.norm(dim=-1, keepdim=True) + 1e-8)
+                    
+                    # Compute inner product: r = (phi(s') - phi(s)) · z
+                    skill_tensor = torch.from_numpy(skill).float().to(device)
+                    
+                    if discrete:
+                        # For discrete skills, apply masking like in training
+                        skill_mean = skill_tensor.mean()
+                        masks = (skill_tensor - skill_mean) * dim_option / (dim_option - 1 if dim_option != 1 else 1)
+                        intrinsic_rewards = (target_z * masks).sum(dim=1)
+                    else:
+                        intrinsic_rewards = (target_z * skill_tensor).sum(dim=1)
             else:
-                target_z = phi_s_next - phi_s  # phi(s') - phi(s)
+                # DIAYN PATH
+                # For DIAYN, the encoder outputs log q(z|s')
+                next_obs_tensor = obs_tensor[1:]  # Next states
+                target_dists = traj_encoder(next_obs_tensor)
+                
+                skill_tensor = torch.from_numpy(skill).float().to(device)
+                
+                if discrete:
+                    # For discrete: r = -cross_entropy(logits, z)
+                    logits = target_dists.mean
+                    skill_idx = skill_tensor.argmax()
+                    intrinsic_rewards = -torch.nn.functional.cross_entropy(
+                        logits, 
+                        skill_idx.unsqueeze(0).repeat(logits.shape[0]),
+                        reduction='none'
+                    )
+                else:
+                    # For continuous: r = log q(z|s')
+                    intrinsic_rewards = target_dists.log_prob(skill_tensor.unsqueeze(0).repeat(next_obs_tensor.shape[0], 1))
             
-            # Normalize if using unit length
-            if unit_length:
-                target_z = target_z / (target_z.norm(dim=-1, keepdim=True) + 1e-8)
-            
-            # Compute inner product: r_metra = (phi(s') - phi(s)) · z
-            skill_tensor = torch.from_numpy(skill).float().to(device)
-            metra_rewards = (target_z * skill_tensor).sum(dim=1)  # Shape: (path_length-1,)
-            metra_rewards_np = metra_rewards.detach().cpu().numpy()
+            intrinsic_rewards_np = intrinsic_rewards.detach().cpu().numpy()
         
         # Compute returns
-        metra_return = np.sum(metra_rewards_np)
+        intrinsic_return = np.sum(intrinsic_rewards_np)
         env_return = np.sum(rewards)
         
-        metra_returns.append(metra_return)
+        intrinsic_returns.append(intrinsic_return)
         env_returns.append(env_return)
-        metra_rewards_all.extend(metra_rewards_np.tolist())
+        intrinsic_rewards_all.extend(intrinsic_rewards_np.tolist())
     
     # Compute statistics
     results = {}
     
-    if len(metra_returns) > 0:
-        avg_metra_return = np.mean(metra_returns)
-        std_metra_return = np.std(metra_returns)
-        max_metra_return = np.max(metra_returns)
-        min_metra_return = np.min(metra_returns)
+    if len(intrinsic_returns) > 0:
+        avg_intrinsic_return = np.mean(intrinsic_returns)
+        std_intrinsic_return = np.std(intrinsic_returns)
+        max_intrinsic_return = np.max(intrinsic_returns)
+        min_intrinsic_return = np.min(intrinsic_returns)
         
         avg_env_return = np.mean(env_returns)
         
-        avg_metra_reward = np.mean(metra_rewards_all)
-        std_metra_reward = np.std(metra_rewards_all)
+        avg_intrinsic_reward = np.mean(intrinsic_rewards_all)
+        std_intrinsic_reward = np.std(intrinsic_rewards_all)
         
-        # Store results
-        results['MetraAverageReturn'] = avg_metra_return
-        results['MetraStdReturn'] = std_metra_return
-        results['MetraMaxReturn'] = max_metra_return
-        results['MetraMinReturn'] = min_metra_return
-        results['MetraAverageReward'] = avg_metra_reward
-        results['MetraStdReward'] = std_metra_reward
-        
-        # # Log to tabular
-        # tabular.record('Eval/MetraAverageReturn', avg_metra_return)
-        # tabular.record('Eval/MetraStdReturn', std_metra_return)
-        # tabular.record('Eval/MetraMaxReturn', max_metra_return)
-        # tabular.record('Eval/MetraMinReturn', min_metra_return)
-        # tabular.record('Eval/MetraAverageReward', avg_metra_reward)
-        # tabular.record('Eval/MetraStdReward', std_metra_reward)
+        # Store results with algorithm-specific names
+        if inner:
+            results['MetraAverageReturn'] = avg_intrinsic_return
+            results['MetraStdReturn'] = std_intrinsic_return
+            results['MetraMaxReturn'] = max_intrinsic_return
+            results['MetraMinReturn'] = min_intrinsic_return
+            results['MetraAverageReward'] = avg_intrinsic_reward
+            results['MetraStdReward'] = std_intrinsic_reward
+        else:
+            results['DiaynAverageReturn'] = avg_intrinsic_return
+            results['DiaynStdReturn'] = std_intrinsic_return
+            results['DiaynMaxReturn'] = max_intrinsic_return
+            results['DiaynMinReturn'] = min_intrinsic_return
+            results['DiaynAverageReward'] = avg_intrinsic_reward
+            results['DiaynStdReward'] = std_intrinsic_reward
         
         # Print comparison
-        # print(f"  Environment Returns (x-axis movement):")
-        # print(f"    Average: {avg_env_return:.4f}")
         print()
-        print(f"  METRA Intrinsic Returns (inner product sum):")
-        print(f"    Average: {avg_metra_return:.4f}")
-        print(f"    Std:     {std_metra_return:.4f}")
-        print(f"    Max:     {max_metra_return:.4f}")
-        print(f"    Min:     {min_metra_return:.4f}")
+        print(f"  {algo_name} Intrinsic Returns:")
+        print(f"    Average: {avg_intrinsic_return:.4f}")
+        print(f"    Std:     {std_intrinsic_return:.4f}")
+        print(f"    Max:     {max_intrinsic_return:.4f}")
+        print(f"    Min:     {min_intrinsic_return:.4f}")
         print()
-        print(f"  METRA Intrinsic Rewards (per step):")
-        print(f"    Average: {avg_metra_reward:.4f}")
-        print(f"    Std:     {std_metra_reward:.4f}")
+        print(f"  {algo_name} Intrinsic Rewards (per step):")
+        print(f"    Average: {avg_intrinsic_reward:.4f}")
+        print(f"    Std:     {std_intrinsic_reward:.4f}")
         print()
-        # print(f"  Interpretation:")
-        # print(f"    - Environment return = sum of x-axis movements")
-        # print(f"    - METRA return = sum of (phi(s')-phi(s))·z across trajectory")
-        # print(f"    - Higher METRA return = better skill discrimination")
     else:
         print("  Warning: No valid trajectories found")
     
