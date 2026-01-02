@@ -107,6 +107,8 @@ See [job.slurm](job.slurm) for the complete specifications for METRA or DIAYN.
 
 **Monitoring training:** During training, results will be saved in corresponding subfolders inside the `/exp` folder.
 
+You can find the model’s sensitivity (variance) to the noise dimension and to the x,y dimensions during training in `progress_eval.csv`. Look under columns such as `EvalOp/VarianceVaryNoiseAvg`, `EvalOp/VarianceVaryX`, etc. Ideally, variance should be low for the noise dimensions and high for the x,y dimensions.
+
 ### Step 2: Downstream Task Evaluation
 
 Once pretraining is complete, you can evaluate the learned MISL representations on a downstream goal-reaching task.
