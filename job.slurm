@@ -39,10 +39,10 @@ cd /n/fs/mislresearch/contrastive-successor-features
 
 
 # # Configs
-# job_name=metra_maze
+# job_name=metra_noisy_maze
 # seed=15
 
-
+# 1 noise dim with memory and std of 20 is added to the maze
 # # Run command
 # $PY -u -m run.train --run_group $job_name \
 #                         --env maze \
@@ -58,10 +58,8 @@ cd /n/fs/mislresearch/contrastive-successor-features
 #                         --sac_max_buffer_size 1000000 \
 #                         --algo metra \
 #                         --discrete 0 \
-#                         --dim_option 32 \
+#                         --dim_option 2 \
 #                         --eval_goal_metrics 1 \
-#                         --model_master_num_layers 8 \
-#                         --model_master_dim 2048 \
 #                         --goal_range 50 \
 #                         --turn_off_dones 1 \
 #                         --maze_add_noise_dim 1 \
@@ -70,43 +68,13 @@ cd /n/fs/mislresearch/contrastive-successor-features
 #                         --maze_noise_std 20 \
 
 
-## Diayn maze discrete skill embedding
-job_name=diayn_maze
-seed=1
-
-# Run command
-$PY -u -m run.train --run_group $job_name \
-                        --env maze \
-                        --max_path_length 200 \
-                        --seed $seed \
-                        --traj_batch_size 8 \
-                        --n_parallel 4 \
-                        --eval_plot_axis -50 50 -50 50 \
-                        --trans_optimization_epochs 50 \
-                        --n_epochs_per_log 100 \
-                        --n_epochs_per_eval 100 \
-                        --n_epochs_per_save 10000 \
-                        --sac_max_buffer_size 1000000 \
-                        --algo metra \
-                        --inner 0 \
-                        --unit_length 0 \
-                        --dual_reg 0 \
-                        --discrete 1 \
-                        --dim_option 50 \
-                        --diayn_include_baseline 1 \
-                        --eval_goal_metrics 1 \
-                        --goal_range 50 \
-                        --turn_off_dones 1 \
-                        --sac_lr_a -1 \
-                        --alpha 0.1
-
 
 
 # # Configs
 # job_name=diayn_maze_cont
 # seed=0
 
-## Diayn maze continuous skill embedding (this is the default)
+## Diayn maze continuous skill embedding 
 
 # # Run command
 # $PY -u -m run.train --run_group $job_name \
