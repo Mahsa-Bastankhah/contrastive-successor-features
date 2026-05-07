@@ -11,7 +11,7 @@
 module purge
 
 # Activate the correct environment
-source /home/mb6458/miniconda3/bin/activate csf
+source /n/fs/mislresearch/miniconda3/bin/activate csf
 
 # Set the library paths
 export LD_LIBRARY_PATH=$LD_LIBRARY_PATH:/usr/local/cuda-11.3/lib64

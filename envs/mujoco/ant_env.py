@@ -7,6 +7,7 @@ import math
 import os
 
 from gym import utils
+from gym.utils import seeding
 import numpy as np
 from gym.envs.mujoco import mujoco_env
 
@@ -42,11 +43,51 @@ class AntEnv(MujocoTrait, mujoco_env.MujocoEnv, utils.EzPickle):
                  done_allowing_step_unit=None,
                  original_env=False,
                  render_hw=100,
+                 add_noise_dim=False,
+                 num_noise_dims=1,
+                 noise_range=None,
+                 noise_distribution='gaussian',
+                 noise_std=None,
+                 noise_memory=False,
+                 noise_memory_std=None,
                  ):
         utils.EzPickle.__init__(**locals())
 
         if model_path is None:
             model_path = 'ant.xml'
+
+        self._noise_enabled = bool(add_noise_dim)
+        self._num_noise_dims = int(num_noise_dims) if self._noise_enabled else 0
+        self._noise_distribution = noise_distribution
+        self._noise_memory = bool(noise_memory)
+        self._noise_memory_std = noise_memory_std
+        self._noise_range = noise_range
+        self._noise_low = None
+        self._noise_high = None
+        self._noise_std = None
+        self._current_noise = None
+        self._np_random_noise, _ = seeding.np_random(None)
+
+        if self._noise_enabled:
+            if self._noise_distribution not in ('uniform', 'gaussian'):
+                raise ValueError('noise_distribution must be either "uniform" or "gaussian".')
+            if self._noise_distribution == 'uniform':
+                self._noise_range = noise_range if noise_range is not None else 1.0
+                if self._noise_range is None or self._noise_range <= 0:
+                    raise ValueError(
+                        'noise_range must be a positive float when add_noise_dim is True '
+                        'with uniform noise.'
+                    )
+                self._noise_low = -float(self._noise_range)
+                self._noise_high = float(self._noise_range)
+            else:
+                base_scale = noise_std if noise_std is not None else noise_range
+                if base_scale is None or base_scale <= 0:
+                    raise ValueError(
+                        'noise_std (or noise_range as fallback) must be positive when using '
+                        'gaussian observation noise on Ant.'
+                    )
+                self._noise_std = float(base_scale)
 
         self._task = task
         self._goal = goal
@@ -69,6 +110,42 @@ class AntEnv(MujocoTrait, mujoco_env.MujocoEnv, utils.EzPickle):
         xml_path = "envs/mujoco/assets/"
         model_path = os.path.abspath(os.path.join(xml_path, model_path))
         mujoco_env.MujocoEnv.__init__(self, model_path, 5)
+
+    def seed(self, seed=None):
+        ret = super().seed(seed)
+        if self._noise_enabled:
+            self._np_random_noise, _ = seeding.np_random(seed)
+        return ret
+
+    def _sample_noise_vector(self):
+        """Return shape (num_noise_dims,) float32; same semantics as MazeEnv."""
+        rng = self._np_random_noise
+        noise_values = []
+        for i in range(self._num_noise_dims):
+            if self._noise_memory:
+                if self._current_noise is None:
+                    self._current_noise = np.zeros(self._num_noise_dims, dtype=np.float32)
+                    for j in range(self._num_noise_dims):
+                        if self._noise_distribution == 'uniform':
+                            self._current_noise[j] = rng.uniform(
+                                self._noise_low, self._noise_high
+                            )
+                        else:
+                            self._current_noise[j] = rng.normal(loc=0.0, scale=self._noise_std)
+                else:
+                    perturbation_scale = (
+                        self._noise_memory_std
+                        if self._noise_memory_std is not None
+                        else (self._noise_std * 0.5 if self._noise_std else 0.1)
+                    )
+                    self._current_noise[i] += rng.normal(loc=0.0, scale=perturbation_scale)
+                noise_values.append(self._current_noise[i])
+            else:
+                if self._noise_distribution == 'uniform':
+                    noise_values.append(rng.uniform(self._noise_low, self._noise_high))
+                else:
+                    noise_values.append(rng.normal(loc=0.0, scale=self._noise_std))
+        return np.asarray(noise_values, dtype=np.float32)
 
     def compute_reward(self, **kwargs):
         return None
@@ -180,6 +257,10 @@ class AntEnv(MujocoTrait, mujoco_env.MujocoEnv, utils.EzPickle):
         if self._expose_obs_idxs is not None:
             obs = obs[self._expose_obs_idxs]
 
+        if self._noise_enabled:
+            noise = self._sample_noise_vector()
+            obs = np.concatenate([obs.astype(np.float32), noise], axis=0)
+
         return obs
 
     def _get_done(self):
@@ -188,6 +269,8 @@ class AntEnv(MujocoTrait, mujoco_env.MujocoEnv, utils.EzPickle):
     def reset_model(self):
         self._step_count = 0
         self._done_internally = False
+        if self._noise_enabled and self._noise_memory:
+            self._current_noise = None
 
         if self.fixed_initial_state:
             qpos = self.init_qpos

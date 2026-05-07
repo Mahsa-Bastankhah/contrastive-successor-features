@@ -5,24 +5,82 @@ import numpy as np
 
 
 class MyKitchenEnv(KitchenEnv):
-    def __init__(self, *args, **kwargs):
+    """Kitchen with optional spatially-correlated block noise added directly to the image.
+
+    Noise is applied *inside* the image pixels (HWC uint8 [0,255]) before the
+    observation is returned, so it passes through the CNN just like real pixels.
+    This avoids the scale-mismatch problem of concatenating raw aux dims.
+
+    Block-noise mechanism (``noise_std > 0``):
+      1. Sample a low-resolution noise map of shape
+         ``(ceil(H/block_size), ceil(W/block_size), C)`` from N(0, noise_std).
+      2. Nearest-neighbour upsample to full ``(H, W, C)``.
+      3. Add to the float image and clip to [0, 255].
+
+    Using ``block_size > 1`` makes each noise "pixel" span multiple image pixels,
+    so small CNN kernels cannot simply average it away.
+
+    When ``noise_std=0`` (default), the env is noise-free and behaves exactly as
+    the original ``MyKitchenEnv``.
+    """
+
+    _IMAGE_SHAPE = (64, 64, 3)
+    _FLAT_IMAGE_DIM = int(np.prod(_IMAGE_SHAPE))
+
+    def __init__(
+        self,
+        *args,
+        noise_std: float = 0.0,
+        noise_block_size: int = 4,
+        noise_seed=None,
+        **kwargs,
+    ):
         super().__init__(*args, **kwargs)
+        self._noise_std = float(noise_std)
+        self._noise_block_size = max(1, int(noise_block_size))
+        self._noise_rng = np.random.default_rng(noise_seed)
+
+        H, W, C = self._IMAGE_SHAPE
+        self._lo_h = (H + self._noise_block_size - 1) // self._noise_block_size
+        self._lo_w = (W + self._noise_block_size - 1) // self._noise_block_size
+        self._H, self._W, self._C = H, W, C
+
         self.last_state = None
         self.last_ob = None
         self.reward_range = (-np.inf, np.inf)
         self.metadata = {}
         self.ob_info = dict(
             type='pixel',
-            pixel_shape=(64, 64, 3),
+            pixel_shape=self._IMAGE_SHAPE,
+            pixel_aux_flat_dim=0,
         )
 
     @property
     def observation_space(self):
-        return akro.Box(low=-np.inf, high=np.inf, shape=(64, 64, 3))
+        return akro.Box(low=-np.inf, high=np.inf, shape=self._IMAGE_SHAPE)
+
+    @property
+    def unwrapped(self):
+        """Gym API: base env unwraps to itself so nested wrappers can reach noise attrs."""
+        return self
+
+    def _apply_block_noise(self, image: np.ndarray) -> np.ndarray:
+        """Add spatially-correlated Gaussian block noise to a HWC float image."""
+        if self._noise_std <= 0.0:
+            return image
+        lo = self._noise_rng.normal(
+            0.0, self._noise_std,
+            size=(self._lo_h, self._lo_w, self._C),
+        ).astype(np.float32)
+        # Nearest-neighbour upsample: repeat rows then columns
+        hi = np.repeat(np.repeat(lo, self._noise_block_size, axis=0), self._noise_block_size, axis=1)
+        hi = hi[:self._H, :self._W, :]
+        return np.clip(image + hi, 0.0, 255.0)
 
     def get_state(self, state):
-        image = state['image']
-        return image.flatten()
+        image = state['image'].astype(np.float32)
+        noisy = self._apply_block_noise(image)
+        return noisy.flatten()
 
     def reset(self):
         state = super().reset()

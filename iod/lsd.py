@@ -551,21 +551,29 @@ class LSD(IOD):
                 for i in range(20):
                     env.reset()
                     state = env.unwrapped._get_obs().copy()
+                    uenv = env.unwrapped
+                    n_noise = 0
+                    if getattr(uenv, '_noise_enabled', False):
+                        n_noise = int(getattr(uenv, '_num_noise_dims', 0))
+                    base_state = state[:-n_noise] if n_noise else state
                     if self.env_name in ['half_cheetah']:
                         goal_loc = (np.random.rand(1) * 2 - 1) * self.goal_range
-                        state[:1] = goal_loc
-                        env.set_state(state[:9], state[9:])
+                        base_state[:1] = goal_loc
+                        env.set_state(base_state[:9], base_state[9:])
                     else:
                         goal_loc = (np.random.rand(2) * 2 - 1) * self.goal_range
-                        state[:2] = goal_loc
-                        env.set_state(state[:15], state[15:])
+                        base_state[:2] = goal_loc
+                        env.set_state(base_state[:15], base_state[15:])
                     for _ in range(5):
                         env.step(np.zeros_like(env.action_space.sample()))
                     if self.env_name == 'ant_pixel':
                         goal_obs = env.render(mode='rgb_array', width=64, height=64).copy().astype(np.float32)
                         goal_obs = np.tile(goal_obs, self.frame_stack or 1).flatten()
                     else:
-                        goal_obs = env._apply_normalize_obs(state).astype(np.float32)
+                        norm_input = base_state
+                        if n_noise:
+                            norm_input = np.concatenate([base_state, np.zeros(n_noise, dtype=base_state.dtype)])
+                        goal_obs = env._apply_normalize_obs(norm_input).astype(np.float32)
                     goals.append((goal_obs, {'goal_loc': goal_loc}))
 
             if self.unit_length:

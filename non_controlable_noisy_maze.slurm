@@ -5,12 +5,12 @@
 #SBATCH --gres=gpu:1       
 #SBATCH --time=3:00:00                                   
 #SBATCH --mail-user=mb6458@princeton.edu
-#SBATCH --account=eysenbach
+#SBATCH --account=seas
 
 module purge
 
 # Activate the correct environment
-source /home/mb6458/miniconda3/bin/activate csf
+source /n/fs/mislresearch/miniconda3/bin/activate csf
 
 # Set the library paths
 export LD_LIBRARY_PATH=$LD_LIBRARY_PATH:/usr/local/cuda-11.3/lib64
@@ -36,7 +36,7 @@ nvidia-smi
 
 # #Configs
 job_name=metra_maze_noisy_env
-seed=7
+seed=9
 
 # Run command
 python3 -u -m run.train --run_group $job_name \
@@ -56,4 +56,7 @@ python3 -u -m run.train --run_group $job_name \
                        --dim_option 2 \
                        --turn_off_dones 1 \
                        --maze_add_noise_dim 1\
-                       --maze_noise_std 100.0 \
+                       --maze_noise_memory 1 \
+                       --maze_noise_std 20 \
+                       --maze_noise_incremental 1 \
+                       --maze_noise_increment_step 0.5 \

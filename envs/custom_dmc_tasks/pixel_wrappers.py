@@ -82,12 +82,16 @@ class FrameStackWrapper(AkroWrapperTrait, gym.Wrapper):
         self.new_pixel_shape = (self.ori_pixel_shape[0], self.ori_pixel_shape[1], self.ori_pixel_shape[2] * self.num_frames)
 
         self.action_space = self.env.action_space
+        self.pixel_aux_flat_dim = int(env.ob_info.get('pixel_aux_flat_dim', 0))
 
         if env.ob_info['type'] == 'pixel':
-            self.observation_space = akro.Box(low=-np.inf, high=np.inf, shape=self.new_pixel_shape)
+            stacked_flat = int(np.prod(self.new_pixel_shape))
+            total_flat = stacked_flat + self.pixel_aux_flat_dim
+            self.observation_space = akro.Box(low=-np.inf, high=np.inf, shape=(total_flat,))
             self.ob_info = dict(
                 type='pixel',
                 pixel_shape=self.new_pixel_shape,
+                pixel_aux_flat_dim=self.pixel_aux_flat_dim,
             )
         elif env.ob_info['type'] == 'hybrid':
             self.observation_space = akro.Box(low=-np.inf, high=np.inf, shape=(np.prod(self.new_pixel_shape) + np.prod(env.ob_info['state_shape']),))

@@ -55,6 +55,7 @@ class METRA(IOD):
             uniform_z: bool = False,
             num_zero_shot_goals: int = 50,
             tree_prior: bool = False,
+            log_policy_mean_noise_invariance: bool = False,
             **kwargs,
     ):
         super().__init__(**kwargs)
@@ -115,6 +116,7 @@ class METRA(IOD):
         self.uniform_z = uniform_z
         self.num_zero_shot_goals = num_zero_shot_goals
         self.tree_prior = tree_prior
+        self.log_policy_mean_noise_invariance = log_policy_mean_noise_invariance
 
         if tree_prior:
             assert self.dim_option == 2
@@ -631,6 +633,138 @@ class METRA(IOD):
         handles = [Patch(facecolor=tuple(c[:3]), edgecolor='none', label=lab) for c, lab in zip(colors, labels)]
         ax.legend(handles=handles, title=title, loc='upper right', framealpha=0.9)
 
+    def _to_plot_2d(self, values: np.ndarray) -> np.ndarray:
+        """Project 1D/2D/high-D vectors to a 2D plotting space."""
+        values = np.asarray(values)
+        if values.ndim == 1:
+            values = values[None, :]
+        if values.shape[1] == 1:
+            return np.concatenate([values, np.zeros((values.shape[0], 1), dtype=values.dtype)], axis=1)
+        return values[:, :2]
+
+    def _select_unique_option_indices(self, options: np.ndarray, max_items: int = 5) -> np.ndarray:
+        """Pick a small set of trajectories with unique options for cleaner plots."""
+        if len(options) <= max_items:
+            return np.arange(len(options))
+
+        selected = []
+        seen = set()
+        for i, option in enumerate(options):
+            key = tuple(np.round(np.asarray(option, dtype=np.float32), decimals=6).tolist())
+            if key in seen:
+                continue
+            selected.append(i)
+            seen.add(key)
+            if len(selected) == max_items:
+                break
+
+        if len(selected) < max_items:
+            for i in range(len(options)):
+                if i not in selected:
+                    selected.append(i)
+                    if len(selected) == max_items:
+                        break
+
+        return np.asarray(selected, dtype=np.int64)
+
+    def _plot_maze_phi_vs_option(
+        self,
+        runner: OptionLocalRunner,
+        trajectory_obs: List[np.ndarray],
+        random_options: np.ndarray,
+        random_option_colors: np.ndarray,
+    ) -> None:
+        """Plot per-trajectory representation deltas against sampled skills."""
+        from matplotlib.lines import Line2D
+
+        selected_idxs = self._select_unique_option_indices(random_options, max_items=5)
+        first_obs = torch.stack([
+            torch.from_numpy(trajectory_obs[i][0]).to(self.device) for i in selected_idxs
+        ])
+        last_obs = torch.stack([
+            torch.from_numpy(trajectory_obs[i][-1]).to(self.device) for i in selected_idxs
+        ])
+
+        phi_start = self.traj_encoder(first_obs).mean
+        phi_end = self.traj_encoder(last_obs).mean
+        phi_delta = phi_end - phi_start
+        phi_delta = phi_delta / (phi_delta.norm(dim=-1, keepdim=True) + 1e-8)
+
+        phi_points = self._to_plot_2d(phi_delta.detach().cpu().numpy())
+        option_points = self._to_plot_2d(random_options[selected_idxs])
+        option_colors = random_option_colors[selected_idxs]
+
+        with FigManager(runner, 'PhiPlot') as fm:
+            fm.fig.set_size_inches(7.5, 7.0)
+            ax = fm.ax
+
+            ax.set_facecolor('white')
+            ax.grid(True, alpha=0.18, linewidth=0.8)
+
+            for idx, (phi_point, option_point, color) in enumerate(zip(phi_points, option_points, option_colors), start=1):
+                ax.plot(
+                    [phi_point[0], option_point[0]],
+                    [phi_point[1], option_point[1]],
+                    color=color,
+                    linewidth=1.2,
+                    alpha=0.35,
+                    zorder=1,
+                )
+                ax.scatter(
+                    phi_point[0],
+                    phi_point[1],
+                    s=115,
+                    color=color,
+                    marker='o',
+                    edgecolors='black',
+                    linewidths=0.5,
+                    zorder=3,
+                )
+                ax.scatter(
+                    option_point[0],
+                    option_point[1],
+                    s=230,
+                    color=color,
+                    marker='*',
+                    edgecolors='black',
+                    linewidths=0.6,
+                    zorder=4,
+                )
+
+            combined_points = np.concatenate([phi_points, option_points], axis=0)
+            point_min = combined_points.min(axis=0)
+            point_max = combined_points.max(axis=0)
+            span = np.maximum(point_max - point_min, 0.5)
+            padding = 0.18 * span
+            ax.set_xlim(point_min[0] - padding[0], point_max[0] + padding[0])
+            ax.set_ylim(point_min[1] - padding[1], point_max[1] + padding[1])
+
+            ax.set_aspect('equal', adjustable='box')
+            ax.set_title(
+                r'METRA Maze: $\Delta \phi = \phi(s_T) - \phi(s_0)$ vs Skill $z$',
+                fontsize=17,
+                fontfamily='DejaVu Serif',
+                pad=14,
+            )
+            ax.set_xlabel(r'Latent Dimension 1', fontsize=14, fontfamily='DejaVu Serif')
+            ax.set_ylabel(r'Latent Dimension 2', fontsize=14, fontfamily='DejaVu Serif')
+            ax.tick_params(axis='both', labelsize=11)
+
+            marker_legend = [
+                Line2D([0], [0], marker='o', color='none', label=r'$\Delta \phi$', markerfacecolor='gray',
+                       markeredgecolor='black', markersize=8),
+                Line2D([0], [0], marker='*', color='none', label=r'$z$', markerfacecolor='gray',
+                       markeredgecolor='black', markersize=12),
+            ]
+            ax.legend(
+                handles=marker_legend,
+                loc='upper left',
+                frameon=True,
+                framealpha=0.95,
+                fontsize=11,
+            )
+            fm.fig.tight_layout()
+
     @torch.no_grad()
     def _evaluate_policy(self, runner: OptionLocalRunner) -> None:
         """Evaluation has many functions, it can:
@@ -748,12 +882,24 @@ class METRA(IOD):
 
         # Visualize trajectories
         # Always dump a 2D path plot for Maze at eval
-        if self.env_name == 'maze':
+        if self.env_name in ('maze', 'maze_stochastic_action', 'maze_dual_scale_z'):
             target = runner._env.unwrapped  # bypass wrappers so we definitely reach MazeEnv
             with FigManager(runner, f'Maze_TrajPlot_Epoch{runner.step_itr}') as fm:
                 target.render_trajectories(
                     random_trajectories, random_option_colors, self.eval_plot_axis, fm.ax
                 )
+                if getattr(self, "tree_prior", False):
+                    self._add_option_legend(fm.ax, random_options, random_option_colors)
+
+        # 2D xy trajectory plot for Ant (same env_infos coordinates as MujocoTrait)
+        if self.env_name in ('ant', 'ant_pixel'):
+            target = runner._env.unwrapped
+            with FigManager(runner, f'Ant_TrajPlot_Epoch{runner.step_itr}') as fm:
+                target.render_trajectories(
+                    random_trajectories, random_option_colors, self.eval_plot_axis, fm.ax
+                )
+                fm.ax.set_xlabel('x')
+                fm.ax.set_ylabel('y')
                 if getattr(self, "tree_prior", False):
                     self._add_option_legend(fm.ax, random_options, random_option_colors)
 
@@ -789,7 +935,7 @@ class METRA(IOD):
 
         data = self.process_samples(random_trajectories)
         last_obs = torch.stack([torch.from_numpy(ob[-1]).to(self.device) for ob in data['obs']])
-        
+
         option_dists = self.traj_encoder(last_obs)
 
         option_means = option_dists.mean.detach().cpu().numpy()
@@ -801,20 +947,29 @@ class METRA(IOD):
 
         option_colors = random_option_colors
 
-        # Visualize last observation representation distribution
-        with FigManager(runner, f'PhiPlot') as fm:
-            draw_2d_gaussians(option_means, option_stddevs, option_colors, fm.ax)
-            draw_2d_gaussians(
-                option_samples,
-                [[0.03, 0.03]] * len(option_samples),
-                option_colors,
-                fm.ax,
-                fill=True,
-                use_adaptive_axis=True,
+        # For METRA on maze, compare per-trajectory representation deltas with the sampled skills.
+        if self.env_name in ('maze', 'maze_stochastic_action', 'maze_dual_scale_z') and self.inner:
+            self._plot_maze_phi_vs_option(
+                runner,
+                data['obs'],
+                random_options,
+                random_option_colors,
             )
-            # use the SAME legend builder as trajectories:
-            if getattr(self, "tree_prior", False) or self.discrete:
-                self._add_option_legend(fm.ax, random_options, random_option_colors, title="Skill (z)")
+        else:
+            # Visualize last observation representation distribution
+            with FigManager(runner, f'PhiPlot') as fm:
+                draw_2d_gaussians(option_means, option_stddevs, option_colors, fm.ax)
+                draw_2d_gaussians(
+                    option_samples,
+                    [[0.03, 0.03]] * len(option_samples),
+                    option_colors,
+                    fm.ax,
+                    fill=True,
+                    use_adaptive_axis=True,
+                )
+                # use the SAME legend builder as trajectories:
+                if getattr(self, "tree_prior", False) or self.discrete:
+                    self._add_option_legend(fm.ax, random_options, random_option_colors, title="Skill (z)")
 
 
         # Evaluate zero-shot goal reaching
@@ -826,11 +981,17 @@ class METRA(IOD):
 
             if self.env_name == 'kitchen':
                 goal_names = ['BottomBurner', 'LightSwitch', 'SlideCabinet', 'HingeCabinet', 'Microwave', 'Kettle']
+                aux_flat = int(getattr(env, 'ob_info', {}).get('pixel_aux_flat_dim', 0) or 0)
                 for i in range(self.num_zero_shot_goals):
                     goal_idx = np.random.randint(len(goal_names))
                     goal_name = goal_names[goal_idx]
                     goal_obs = env.render_goal(goal_idx=goal_idx).copy().astype(np.float32)
                     goal_obs = np.tile(goal_obs, self.frame_stack or 1).flatten()
+                    if aux_flat > 0:
+                        # Match MyKitchenEnv obs layout: [pixels | aux in [0,1]]; goal image has no aux readout.
+                        goal_obs = np.concatenate(
+                            [goal_obs, np.zeros(aux_flat, dtype=np.float32)], axis=0
+                        )
                     goals.append((goal_obs, {'goal_idx': goal_idx, 'goal_name': goal_name}))
 
             elif self.env_name == 'robobin_image':
@@ -866,21 +1027,29 @@ class METRA(IOD):
                 for i in range(self.num_zero_shot_goals):
                     env.reset()
                     state = env.unwrapped._get_obs().copy()
+                    uenv = env.unwrapped
+                    n_noise = 0
+                    if getattr(uenv, '_noise_enabled', False):
+                        n_noise = int(getattr(uenv, '_num_noise_dims', 0))
+                    base_state = state[:-n_noise] if n_noise else state
                     if self.env_name in ['half_cheetah']:
                         goal_loc = (np.random.rand(1) * 2 - 1) * self.goal_range
-                        state[:1] = goal_loc
-                        env.set_state(state[:9], state[9:])
+                        base_state[:1] = goal_loc
+                        env.set_state(base_state[:9], base_state[9:])
                     else:
                         goal_loc = (np.random.rand(2) * 2 - 1) * self.goal_range
-                        state[:2] = goal_loc
-                        env.set_state(state[:15], state[15:])
+                        base_state[:2] = goal_loc
+                        env.set_state(base_state[:15], base_state[15:])
                     for _ in range(5):
                         env.step(np.zeros_like(env.action_space.sample()))
                     if self.env_name == 'ant_pixel':
                         goal_obs = env.render(mode='rgb_array', width=64, height=64).copy().astype(np.float32)
                         goal_obs = np.tile(goal_obs, self.frame_stack or 1).flatten()
                     else:
-                        goal_obs = env._apply_normalize_obs(state).astype(np.float32)
+                        norm_input = base_state
+                        if n_noise:
+                            norm_input = np.concatenate([base_state, np.zeros(n_noise, dtype=base_state.dtype)])
+                        goal_obs = env._apply_normalize_obs(norm_input).astype(np.float32)
                     goals.append((goal_obs, {'goal_loc': goal_loc}))
 
             if self.unit_length:
@@ -1050,8 +1219,13 @@ class METRA(IOD):
         from iod.eval_metrics import (
                 report_representation_clustering,
                 report_noise_dimension_invariance,
+                report_ant_noise_invariance,
+                report_maze_policy_mean_noise_invariance,
+                report_kitchen_aux_vs_image_rep_variance,
                 plot_z_actions_over_time,
-                compute_metra_rewards
+                compute_metra_rewards,
+                report_xy_linear_probe_identifiability,
+                report_dual_scale_z_cross_rep_linear_map,
             )
     # Compute intrinsic rewards (METRA or DIAYN) for comparison with env rewards
         metra_reward_metrics = compute_metra_rewards(
@@ -1066,6 +1240,32 @@ class METRA(IOD):
         )
         eval_option_metrics.update(metra_reward_metrics)
 
+        if self.env_name == 'maze_stochastic_action':
+            probe_metrics = report_xy_linear_probe_identifiability(
+                random_trajectories,
+                self.traj_encoder,
+                self.device,
+                epoch=runner.step_itr,
+                algo='metra',
+                inner=self.inner,
+                discrete=self.discrete,
+            )
+            eval_option_metrics.update(probe_metrics)
+
+        if self.env_name == 'maze_dual_scale_z':
+            env_unwrapped = runner._env.unwrapped
+            _n_noise = getattr(env_unwrapped, '_num_noise_dims', 0)
+            cross_z_metrics = report_dual_scale_z_cross_rep_linear_map(
+                random_trajectories,
+                self.traj_encoder,
+                self.device,
+                epoch=runner.step_itr,
+                num_noise_dims=_n_noise,
+                inner=self.inner,
+                discrete=self.discrete,
+            )
+            eval_option_metrics.update(cross_z_metrics)
+
         if self.env_name == 'maze_controlable_z' or self.env_name == 'maze':
             # Report representation clustering metrics
             clustering_metrics = report_representation_clustering(
@@ -1079,6 +1279,7 @@ class METRA(IOD):
             # Get num_noise_dims from environment if available
             env_unwrapped = runner._env.unwrapped
             num_noise_dims = getattr(env_unwrapped, '_num_noise_dims', 1)  # Default to 1 for backward compatibility
+            maze_noise_std = float(getattr(env_unwrapped, '_noise_std', 20.0) or 20.0)
             
             invariance_metrics = report_noise_dimension_invariance(
                 self.traj_encoder, self.device, env_name=self.env_name,
@@ -1086,11 +1287,74 @@ class METRA(IOD):
                 num_noise_dims=num_noise_dims
             )
             eval_option_metrics.update(invariance_metrics)
+
+            if self.log_policy_mean_noise_invariance and num_noise_dims > 0:
+                policy_invariance_metrics = report_maze_policy_mean_noise_invariance(
+                    random_trajectories,
+                    self.option_policy,
+                    self.device,
+                    epoch=runner.step_itr,
+                    num_noise_dims=num_noise_dims,
+                    noise_std=maze_noise_std,
+                    num_samples=10,
+                    num_varied=10,
+                )
+                eval_option_metrics.update(policy_invariance_metrics)
             
             # Plot z-actions over time
             plot_z_actions_over_time(
                 random_trajectories, random_option_colors, runner, env_name=self.env_name
             )
+
+        if self.env_name == 'ant':
+            env_unwrapped = runner._env.unwrapped
+            n_noise = int(getattr(env_unwrapped, '_num_noise_dims', 0))
+            if n_noise > 0:
+                _noise_std = getattr(env_unwrapped, '_noise_std', None) or 20.0
+                ant_inv = report_ant_noise_invariance(
+                    random_trajectories,
+                    self.traj_encoder,
+                    self.device,
+                    epoch=runner.step_itr,
+                    num_noise_dims=n_noise,
+                    noise_std=float(_noise_std),
+                    num_samples=50,
+                    num_varied=20,
+                )
+                eval_option_metrics.update(ant_inv)
+
+        if self.env_name == 'kitchen' and self.pixel_shape is not None:
+            env_unwrapped_k = runner._env.unwrapped
+            kitchen_noise_std = float(getattr(env_unwrapped_k, '_noise_std', 0.0))
+            kitchen_block_size = int(getattr(env_unwrapped_k, '_noise_block_size', 4))
+            if kitchen_noise_std > 0:
+                # Block noise baked into pixels — use the dedicated metric.
+                from iod.eval_metrics import report_kitchen_block_noise_rep_variance
+                kitchen_sens = report_kitchen_block_noise_rep_variance(
+                    random_trajectories,
+                    self.traj_encoder,
+                    self.device,
+                    pixel_shape=tuple(self.pixel_shape),
+                    noise_std=kitchen_noise_std,
+                    noise_block_size=kitchen_block_size,
+                    epoch=runner.step_itr,
+                    num_samples=10,
+                    num_varied=10,
+                    rng_seed=None,
+                )
+            else:
+                # Legacy aux-tail noise.
+                kitchen_sens = report_kitchen_aux_vs_image_rep_variance(
+                    random_trajectories,
+                    self.traj_encoder,
+                    self.device,
+                    pixel_shape=tuple(self.pixel_shape),
+                    epoch=runner.step_itr,
+                    num_samples=10,
+                    num_varied=10,
+                    rng_seed=None,
+                )
+            eval_option_metrics.update(kitchen_sens)
 
         # Logging
         eval_option_metrics.update(runner._env.calc_eval_metrics(random_trajectories, is_option_trajectories=True))

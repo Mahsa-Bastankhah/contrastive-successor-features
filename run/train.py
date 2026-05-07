@@ -1,5 +1,33 @@
 #!/usr/bin/env python3
+import os
 import sys
+
+
+def _prepend_numpy_scipy_libs_to_ld_path() -> None:
+    """Help multiprocessing spawn workers find OpenBLAS bundled with NumPy/SciPy.
+
+    Child processes re-exec this module; if ``LD_LIBRARY_PATH`` prioritizes another
+    package (e.g. OpenCV) over ``numpy.libs``, importing NumPy can fail with missing
+    ``libopenblas`` / ``libscipy_openblas`` errors.
+    """
+    prefix = os.environ.get('CONDA_PREFIX')
+    if not prefix:
+        return
+    ver = f'{sys.version_info.major}.{sys.version_info.minor}'
+    site = os.path.join(prefix, 'lib', f'python{ver}', 'site-packages')
+    extra = [
+        os.path.join(site, name)
+        for name in ('numpy.libs', 'scipy.libs')
+        if os.path.isdir(os.path.join(site, name))
+    ]
+    if not extra:
+        return
+    cur = os.environ.get('LD_LIBRARY_PATH', '')
+    os.environ['LD_LIBRARY_PATH'] = ':'.join(extra) + (':' + cur if cur else '')
+
+
+_prepend_numpy_scipy_libs_to_ld_path()
+
 from typing import Any
 
 import dowel_wrapper
@@ -10,7 +38,7 @@ import dowel
 import argparse
 import datetime
 import functools
-import os
+import json
 import platform
 import torch.multiprocessing as mp
 
@@ -31,6 +59,7 @@ from torch.distributions.one_hot_categorical import OneHotCategorical
 
 from garage import wrap_experiment
 from garage.experiment.deterministic import set_seed
+from garage.experiment.experiment import dump_json
 from garage.torch.distributions import TanhNormal
 
 from garaged.src.garage.torch.modules import MLPModule
@@ -87,7 +116,38 @@ def make_env(args: argparse.Namespace, max_path_length: int) -> Any:
             noise_std=args.maze_noise_std,
             noise_memory=bool(args.maze_noise_memory),
             noise_memory_std=args.maze_noise_memory_std,
+            noise_incremental=bool(args.maze_noise_incremental),
+            noise_increment_step=args.maze_noise_increment_step,
             goal_reward= False,
+        )
+    elif args.env == 'maze_stochastic_action':
+        from envs.stochastic_action_maze_env import StochasticActionMazeEnv
+        env = StochasticActionMazeEnv(
+            max_path_length=max_path_length,
+            alpha=args.maze_action_alpha,
+            action_range=0.2,
+            add_noise_dim=bool(args.maze_add_noise_dim),
+            num_noise_dims=args.num_noise_dims,
+            noise_range=args.maze_noise_range,
+            noise_distribution=args.maze_noise_distribution,
+            noise_std=args.maze_noise_std,
+            noise_memory=bool(args.maze_noise_memory),
+            noise_memory_std=args.maze_noise_memory_std,
+            goal_reward=False,
+        )
+    elif args.env == 'maze_dual_scale_z':
+        from envs.maze_dual_scale_z_env import MazeDualScaleZEnv
+        env = MazeDualScaleZEnv(
+            max_path_length=max_path_length,
+            action_range=0.2,
+            add_noise_dim=bool(args.maze_add_noise_dim),
+            num_noise_dims=args.num_noise_dims,
+            noise_range=args.maze_noise_range,
+            noise_distribution=args.maze_noise_distribution,
+            noise_std=args.maze_noise_std,
+            noise_memory=bool(args.maze_noise_memory),
+            noise_memory_std=args.maze_noise_memory_std,
+            goal_reward=False,
         )
     elif args.env == 'maze_controlable_z':
         from envs.maze_controlable_z_env import MazeControlableZEnv
@@ -104,7 +164,17 @@ def make_env(args: argparse.Namespace, max_path_length: int) -> Any:
 
     elif args.env == 'ant':
         from envs.mujoco.ant_env import AntEnv
-        env = AntEnv(render_hw=100, model_path='ant.xml')
+        env = AntEnv(
+            render_hw=100,
+            model_path='ant.xml',
+            add_noise_dim=bool(args.maze_add_noise_dim),
+            num_noise_dims=args.num_noise_dims,
+            noise_range=args.maze_noise_range,
+            noise_distribution=args.maze_noise_distribution,
+            noise_std=args.maze_noise_std,
+            noise_memory=bool(args.maze_noise_memory),
+            noise_memory_std=args.maze_noise_memory_std,
+        )
 
     elif args.env.startswith('dmc'):
         from envs.custom_dmc_tasks import dmc
@@ -142,7 +212,12 @@ def make_env(args: argparse.Namespace, max_path_length: int) -> Any:
         sys.path.append('lexa')
         from envs.lexa.mykitchen import MyKitchenEnv
         assert args.encoder  # Only support pixel-based environments
-        env = MyKitchenEnv(log_per_goal=True)
+        env = MyKitchenEnv(
+            log_per_goal=True,
+            noise_std=args.kitchen_noise_std,
+            noise_block_size=args.kitchen_noise_block_size,
+            noise_seed=args.kitchen_noise_seed,
+        )
 
     elif args.env == 'ant_nav_prime':
         from envs.mujoco.ant_nav_prime_env import AntNavPrimeEnv
@@ -200,6 +275,28 @@ def make_env(args: argparse.Namespace, max_path_length: int) -> Any:
         if additional_dim > 0:
             normalizer_mean = np.concatenate([normalizer_mean, np.zeros(additional_dim)])
             normalizer_std = np.concatenate([normalizer_std, np.ones(additional_dim)])
+        # Ant (+ optional other mujoco) append Gaussian/uniform noise dims to match env.observation_space
+        if args.env == 'ant' and args.maze_add_noise_dim:
+            n_noise = int(args.num_noise_dims)
+            if n_noise > 0:
+                if args.maze_noise_distribution == 'gaussian':
+                    noise_scale = (
+                        float(args.maze_noise_std)
+                        if args.maze_noise_std is not None
+                        else 20.0
+                    )
+                else:
+                    noise_scale = (
+                        float(args.maze_noise_range)
+                        if args.maze_noise_range is not None
+                        else 1.0
+                    )
+                normalizer_mean = np.concatenate(
+                    [normalizer_mean, np.zeros(n_noise, dtype=normalizer_mean.dtype)]
+                )
+                normalizer_std = np.concatenate(
+                    [normalizer_std, np.full(n_noise, noise_scale, dtype=normalizer_std.dtype)]
+                )
         env = consistent_normalize(env, normalize_obs=True, mean=normalizer_mean, std=normalizer_std, **normalizer_kwargs)
 
     # Add child policy environment in case of hierarchical control
@@ -246,6 +343,15 @@ def get_argparser():
     parser.add_argument('--spectral_normalization', type=int, default=0, choices=[0, 1])
     parser.add_argument('--model_master_dim', type=int, default=1024)
     parser.add_argument('--model_master_num_layers', type=int, default=2)
+    parser.add_argument('--policy_hidden_dim', type=int, default=None, help='Override policy hidden width; defaults to model_master_dim.')
+    parser.add_argument('--policy_num_layers', type=int, default=None, help='Override policy hidden depth; defaults to model_master_num_layers.')
+    parser.add_argument('--traj_encoder_hidden_dim', type=int, default=None, help='Override trajectory encoder hidden width; defaults to model_master_dim.')
+    parser.add_argument('--traj_encoder_num_layers', type=int, default=None, help='Override trajectory encoder hidden depth; defaults to model_master_num_layers.')
+    parser.add_argument(
+        '--log_policy_mean_noise_invariance', type=int, default=-1, choices=[-1, 0, 1],
+        help='Maze eval only: expensive policy forward sweep for PolicyMean* metrics. '
+             '-1=auto (on when policy is 8×2048), 0=off (faster), 1=force on.',
+    )
     parser.add_argument('--model_master_nonlinearity', type=str, default=None, choices=['relu', 'tanh'])
     parser.add_argument('--sd_const_std', type=int, default=1)
     parser.add_argument('--sd_batch_norm', type=int, default=1, choices=[0, 1])
@@ -253,22 +359,40 @@ def get_argparser():
 
     # Environment
     parser.add_argument('--max_path_length', type=int, default=200, help="Specifies the maximum number of timesteps of a single rollout.")
-    parser.add_argument('--env', type=str, default='maze', choices=['maze', 'maze_controlable_z',
+    parser.add_argument('--env', type=str, default='maze', choices=['maze', 'maze_stochastic_action', 'maze_dual_scale_z', 'maze_controlable_z',
         # Exploration & goal reaching environments
         'ant', 'half_cheetah', 'dmc_quadruped', 'dmc_humanoid', 'kitchen', 'robobin_image',
         # Hierarchical control environments
         'ant_nav_prime', 'half_cheetah_hurdle', 'half_cheetah_goal', 'dmc_quadruped_goal', 'dmc_humanoid_goal'
     ])
-    parser.add_argument('--maze_add_noise_dim', type=int, default=0, choices=[0, 1], help='Set to 1 to append the random noise observation dimension in MazeEnv.')
+    parser.add_argument('--maze_add_noise_dim', type=int, default=0, choices=[0, 1], help='Set to 1 to append random noise observation dimensions in MazeEnv and AntEnv.')
     parser.add_argument('--num_noise_dims', type=int, default=1)
     parser.add_argument('--maze_noise_range', type=float, default=None, help='Optional range for the MazeEnv noise dimension; defaults to the action range when omitted (uniform noise only).')
     parser.add_argument('--maze_noise_distribution', type=str, default='gaussian', choices=['uniform', 'gaussian'], help='Distribution to sample the MazeEnv noise dimension from.')
     parser.add_argument('--maze_noise_std', type=float, default=20.0, help='Standard deviation for gaussian Maze noise. Falls back to maze_noise_range or action_range if set to None.')
-    parser.add_argument('--maze_noise_memory', type=int, default=1, choices=[0, 1], help='Set to 1 to make noise dimension persistent (TV mode): each step adds small perturbation to previous noise.')
+    parser.add_argument('--maze_noise_memory', type=int, default=0, choices=[0, 1], help='Set to 1 to make noise dimension persistent (TV mode): each step adds small perturbation to previous noise.')
     parser.add_argument('--maze_noise_memory_std', type=float, default=None, help='Standard deviation for noise perturbations when using memory mode. Defaults to 10%% of maze_noise_std if unset.')
+    parser.add_argument('--maze_noise_incremental', type=int, default=0, choices=[0, 1], help='Maze only: with noise_memory=1, after N(0,maze_noise_std) init each step moves noise by ±maze_noise_increment_step (no Gaussian drift).')
+    parser.add_argument('--maze_noise_increment_step', type=float, default=0.5, help='Maze only: step size when maze_noise_incremental=1.')
+    parser.add_argument('--maze_action_alpha', type=float, default=0.7, help='Per-axis probability of applying the commanded increment in maze_stochastic_action (independent Bernoulli per a_x, a_y).')
     # these two only for the maze_controlable_z env, they control the z action range and the memory behavior
     parser.add_argument('--maze_controlable_z_action_range_z', type=float, default=20.0, help='Action range for z dimension in maze_memoryless. Default 20.0 for memoryless mode, use 0.2 with z_has_memory for standard 3D maze.')
     parser.add_argument('--maze_controlable_z_has_memory', type=int, default=0, choices=[0, 1], help='Set to 1 to make z accumulate like x,y in maze_memoryless (standard 3D maze). Default 0 keeps z memoryless.')
+    parser.add_argument(
+        '--kitchen_noise_std', type=float, default=0.0,
+        help='Kitchen only: std dev of block noise added directly to image pixels (in [0,255] scale). '
+             '0 disables noise. ~20 is a strong perturbation comparable to maze_noise_std=20.',
+    )
+    parser.add_argument(
+        '--kitchen_noise_block_size', type=int, default=4,
+        help='Kitchen only: spatial block size for correlated noise. '
+             'Noise is sampled at (ceil(64/block_size))^2 resolution and nearest-neighbour upsampled. '
+             'Larger values = more spatially correlated noise that CNN kernels cannot average away.',
+    )
+    parser.add_argument(
+        '--kitchen_noise_seed', type=int, default=None,
+        help='Optional RNG seed for reproducible kitchen image noise.',
+    )
 
     # Training
     parser.add_argument('--use_gpu', type=int, default=1, choices=[0, 1])
@@ -376,11 +500,29 @@ def get_argparser():
     return parser
 
 
+def _namespace_to_json_dict(ns: argparse.Namespace) -> dict:
+    """Serialize argparse.Namespace for variant.json (JSON-serializable values only)."""
+    out = {}
+    for key, val in sorted(vars(ns).items()):
+        try:
+            json.dumps(val)
+            out[key] = val
+        except (TypeError, ValueError):
+            out[key] = str(val)
+    return out
+
+
 args = get_argparser().parse_args()
 g_start_time = int(datetime.datetime.now().timestamp())
 
 @wrap_experiment(log_dir=get_log_dir(args, g_start_time, EXP_DIR), name=get_exp_name(args, g_start_time)[0])
 def run(ctxt=None):
+    # Persist all CLI hyperparameters (Garage's variant.json is empty because `run` has no kwargs.)
+    dump_json(
+        os.path.join(ctxt.snapshot_dir, 'variant.json'),
+        _namespace_to_json_dict(args),
+    )
+
     # Print argparse arguments
     dowel.logger.log('ARGS: ' + str(args))
 
@@ -417,6 +559,21 @@ def run(ctxt=None):
 
     # Hidden sizes for all following networks
     master_dims = [args.model_master_dim] * args.model_master_num_layers
+
+    def _resolve_hidden_sizes(hidden_dim: int, num_layers: int):
+        resolved_hidden_dim = args.model_master_dim if hidden_dim is None else hidden_dim
+        resolved_num_layers = args.model_master_num_layers if num_layers is None else num_layers
+        return [resolved_hidden_dim] * resolved_num_layers
+
+    policy_dims = _resolve_hidden_sizes(args.policy_hidden_dim, args.policy_num_layers)
+    traj_encoder_dims = _resolve_hidden_sizes(args.traj_encoder_hidden_dim, args.traj_encoder_num_layers)
+    if args.log_policy_mean_noise_invariance == -1:
+        log_policy_mean_noise_invariance = (
+            (len(policy_dims) == 8 and all(dim == 2048 for dim in policy_dims))
+            or (len(policy_dims) == 5 and all(dim == 1536 for dim in policy_dims))
+        )
+    else:
+        log_policy_mean_noise_invariance = bool(args.log_policy_mean_noise_invariance)
 
     # Determine link function
     if args.model_master_nonlinearity == 'relu':
@@ -460,7 +617,7 @@ def run(ctxt=None):
         option_info=option_info,
     )
     module_kwargs = dict(
-        hidden_sizes=master_dims,
+        hidden_sizes=policy_dims,
         layer_normalization=False,
     )
     if nonlinearity is not None:
@@ -520,7 +677,7 @@ def run(ctxt=None):
     traj_encoder_obs_dim = module_obs_dim
     module_cls, module_kwargs = get_gaussian_module_construction(
         args,
-        hidden_sizes=master_dims,
+        hidden_sizes=traj_encoder_dims,
         hidden_nonlinearity=nonlinearity or torch.relu,
         w_init=torch.nn.init.xavier_uniform_,
         input_dim=traj_encoder_obs_dim,
@@ -864,6 +1021,7 @@ def run(ctxt=None):
             uniform_z=args.uniform_z,
             num_zero_shot_goals=args.num_zero_shot_goals,
             tree_prior=args.tree_prior,
+            log_policy_mean_noise_invariance=log_policy_mean_noise_invariance,
         )
         skill_common_args.update(
             inner=args.inner,

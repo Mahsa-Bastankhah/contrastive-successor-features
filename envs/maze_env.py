@@ -16,6 +16,8 @@ class MazeEnv(gym.Env):
             noise_std=None,
             noise_memory=False,
             noise_memory_std=None,
+            noise_incremental=False,
+            noise_increment_step=0.5,
             goal_reward=True,
             goal_position=None,
     ):
@@ -27,6 +29,13 @@ class MazeEnv(gym.Env):
         self._noise_distribution = noise_distribution
         self._noise_memory = noise_memory
         self._noise_memory_std = noise_memory_std
+        self._noise_incremental = bool(noise_incremental)
+        self._noise_increment_step = float(noise_increment_step)
+        if self._noise_incremental:
+            if not self._noise_memory:
+                raise ValueError('noise_incremental requires noise_memory=True (temporally correlated noise).')
+            if self._noise_increment_step <= 0:
+                raise ValueError('noise_increment_step must be positive.')
         self._noise_range = None
         self._noise_low = None
         self._noise_high = None
@@ -139,11 +148,15 @@ class MazeEnv(gym.Env):
                         else:
                             self._current_noise[j] = self._np_random.normal(loc=0.0, scale=self._noise_std)
                 else:
-                    # Add small perturbation to existing noise for this dimension
-                    perturbation_scale = self._noise_memory_std if self._noise_memory_std is not None else (self._noise_std * 0.5 if self._noise_std else 0.1)
-                    perturbation = self._np_random.normal(loc=0.0, scale=perturbation_scale)
-                    self._current_noise[i] += perturbation
-                
+                    if self._noise_incremental:
+                        # Fixed-size steps (e.g. ±0.5); initial value still drawn once per episode above.
+                        sign = self._np_random.choice(np.array([-1.0, 1.0], dtype=np.float32))
+                        self._current_noise[i] += self._noise_increment_step * sign
+                    else:
+                        perturbation_scale = self._noise_memory_std if self._noise_memory_std is not None else (self._noise_std * 0.5 if self._noise_std else 0.1)
+                        perturbation = self._np_random.normal(loc=0.0, scale=perturbation_scale)
+                        self._current_noise[i] += perturbation
+
                 noise_values.append(self._current_noise[i])
             else:
                 # Memoryless mode: sample fresh independent noise each step for each dimension
