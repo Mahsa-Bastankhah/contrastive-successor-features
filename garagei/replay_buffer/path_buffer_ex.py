@@ -34,8 +34,21 @@ class PathBufferEx:
 
         self.sample_goals = sample_goals
         self.discount = discount
+        self.sa_history_len = 1
         self.idx_to_horizon = { i: (self._capacity - 1) for i in range(self._capacity) }
         self.idx_to_start = { i: 0 for i in range(self._capacity) }
+        # Previous buffer index on the same path, and a per-path id so a walk
+        # stops at an overwritten slot instead of crossing episodes.
+        self._idx_to_prev = np.full(self._capacity, -1, dtype=np.int64)
+        self._idx_to_gen = np.full(self._capacity, -1, dtype=np.int64)
+        self._path_gen = 0
+
+    def _path_indices(self, first_seg, second_seg):
+        """Ordered buffer indices for one path (handles wrap-around)."""
+        idxs = list(range(first_seg.start, first_seg.stop))
+        if second_seg.stop != 0:
+            idxs.extend(range(second_seg.start, second_seg.stop))
+        return idxs
 
     def add_path(self, path):
         """Add a path to the buffer.
@@ -57,6 +70,16 @@ class PathBufferEx:
                 second_seg, self._path_segments[0][0])):
             self._path_segments.popleft()
         self._path_segments.append((first_seg, second_seg))
+        path_idxs = self._path_indices(first_seg, second_seg)
+        path_start = path_idxs[0]
+        path_horizon = path_idxs[-1]
+        path_gen = self._path_gen
+        self._path_gen += 1
+        prev = -1
+        for buf_i in path_idxs:
+            self._idx_to_prev[buf_i] = prev
+            self._idx_to_gen[buf_i] = path_gen
+            prev = buf_i
         for key, array in path.items():
             if self._pixel_dim is not None and key in self._pixel_keys:
                 pixel_key = f'{key}_pixel'
@@ -72,12 +95,10 @@ class PathBufferEx:
                 buf_arr = self._get_or_allocate_key(key, array)
                 buf_arr[first_seg.start:first_seg.stop] = array[:len(first_seg)]
                 buf_arr[second_seg.start:second_seg.stop] = array[len(first_seg):]
-                
-                for i in range(first_seg.start, first_seg.stop):
-                    self.idx_to_horizon[i] = first_seg.stop - 1 # TODO: this is not correct if a second_seg is present
 
-                for i in range(second_seg.start, second_seg.stop):
-                    self.idx_to_horizon[i] = second_seg.stop - 1
+        for i in path_idxs:
+            self.idx_to_start[i] = path_start
+            self.idx_to_horizon[i] = path_horizon
 
         if second_seg.stop != 0:
             self._first_idx_of_next_path = second_seg.stop
@@ -111,7 +132,7 @@ class PathBufferEx:
                     ret_dict[key] = self._buffer[pixel_key][idx]
             for key in keys:
                 ret_dict[key] = self._buffer[key][idx]
-            return ret_dict
+            return self._maybe_attach_sa_history(ret_dict, idx)
         else:
             # TODO: we currently don't consider the case where there is two segments
             # TODO: we currently ignore the next obs, which means we might miss s_T
@@ -147,9 +168,209 @@ class PathBufferEx:
                 results['future_obs_prev'] = future_goals_prev
                 # results['future_coordinates'] = future_coords
 
-                return results
+                return self._maybe_attach_sa_history(results, idx)
 
-            return {key: buf_arr[idx] for key, buf_arr in self._buffer.items()}
+            results = {key: buf_arr[idx] for key, buf_arr in self._buffer.items()}
+            return self._maybe_attach_sa_history(results, idx)
+
+    def sample_geo_from_s0(self, batch_size: int):
+        """Uniformly sample trajectories; return (s0, geometrically-sampled s_T, z).
+
+        Each path is equally likely. For a path of length L, sample offset
+        t in {1, ..., L-1} (or the terminal next_obs when L==1) with
+        P(t) ∝ γ^{t-1}. Returns the path's initial obs, that future obs, and
+        the skill z stored on the path.
+        """
+        if not self._path_segments:
+            raise ValueError('No paths stored in buffer.')
+        if 'obs' not in self._buffer:
+            raise ValueError('Buffer has no obs key.')
+
+        path_list = list(self._path_segments)
+        chosen = np.random.randint(0, len(path_list), size=batch_size)
+
+        initial_obs = []
+        future_obs = []
+        options = []
+        has_options = 'options' in self._buffer
+
+        for p_idx in chosen:
+            first_seg, second_seg = path_list[p_idx]
+            idxs = self._path_indices(first_seg, second_seg)
+            s0 = self._buffer['obs'][idxs[0]]
+            initial_obs.append(s0)
+
+            if has_options:
+                options.append(self._buffer['options'][idxs[0]])
+
+            if len(idxs) == 1:
+                # Single-step path: use next_obs at that index as s_T.
+                if 'next_obs' in self._buffer:
+                    future_obs.append(self._buffer['next_obs'][idxs[0]])
+                else:
+                    future_obs.append(s0)
+                continue
+
+            # Offsets 1..L-1 along the path (exclude s0 itself).
+            offsets = np.arange(1, len(idxs))
+            probs = self.discount ** (offsets - 1).astype(np.float64)
+            probs /= probs.sum()
+            t = int(np.random.choice(offsets, p=probs))
+            future_obs.append(self._buffer['obs'][idxs[t]])
+
+        results = {
+            'initial_obs': np.stack(initial_obs, axis=0),
+            'future_obs': np.stack(future_obs, axis=0),
+        }
+        if has_options:
+            results['options'] = np.stack(options, axis=0)
+        return results
+
+    def sample_geo_from_s(self, batch_size: int):
+        """Uniform traj, uniform s on traj, then s_f geometrically ahead of s.
+
+        Returns (s, s_f, z) as initial_obs / future_obs / options so the TE
+        path can reuse the same keys as sample_geo_from_s0.
+        Truncated geometric over remaining steps: P(Δ) ∝ γ^{Δ-1}, Δ≥1.
+        """
+        if not self._path_segments:
+            raise ValueError('No paths stored in buffer.')
+        if 'obs' not in self._buffer:
+            raise ValueError('Buffer has no obs key.')
+
+        path_list = list(self._path_segments)
+        chosen = np.random.randint(0, len(path_list), size=batch_size)
+
+        anchor_obs = []
+        future_obs = []
+        options = []
+        has_options = 'options' in self._buffer
+
+        for p_idx in chosen:
+            first_seg, second_seg = path_list[p_idx]
+            idxs = self._path_indices(first_seg, second_seg)
+            L = len(idxs)
+
+            if has_options:
+                options.append(self._buffer['options'][idxs[0]])
+
+            if L == 1:
+                s = self._buffer['obs'][idxs[0]]
+                anchor_obs.append(s)
+                if 'next_obs' in self._buffer:
+                    future_obs.append(self._buffer['next_obs'][idxs[0]])
+                else:
+                    future_obs.append(s)
+                continue
+
+            # Uniform anchor s among indices that still have at least one future step.
+            # Prefer sampling among 0..L-2 so we can always take a future; if somehow
+            # only the last index remains, fall back to next_obs.
+            s_pos = int(np.random.randint(0, L - 1))
+            anchor_obs.append(self._buffer['obs'][idxs[s_pos]])
+
+            # Remaining offsets Δ = 1..L-1-s_pos along the path
+            max_delta = L - 1 - s_pos
+            deltas = np.arange(1, max_delta + 1)
+            probs = self.discount ** (deltas - 1).astype(np.float64)
+            probs /= probs.sum()
+            delta = int(np.random.choice(deltas, p=probs))
+            future_obs.append(self._buffer['obs'][idxs[s_pos + delta]])
+
+        results = {
+            'initial_obs': np.stack(anchor_obs, axis=0),
+            'future_obs': np.stack(future_obs, axis=0),
+        }
+        if has_options:
+            results['options'] = np.stack(options, axis=0)
+        return results
+
+    def iter_paths(self, keys):
+        """Yield one dict of arrays per stored path, in path order.
+
+        Wrapped paths are stitched back into a single time axis. A path is
+        skipped when any requested key is missing.
+        """
+        for first_seg, second_seg in self._path_segments:
+            idxs = self._path_indices(first_seg, second_seg)
+            if any(key not in self._buffer for key in keys):
+                return
+            yield {key: self._buffer[key][idxs] for key in keys}
+
+    def _history_chain(self, index, length):
+        """Buffer indices from oldest to ``index``, staying on one path."""
+        chain = [int(index)]
+        cur = int(index)
+        gen = int(self._idx_to_gen[cur])
+        while len(chain) < length:
+            prev = int(self._idx_to_prev[cur])
+            if prev < 0 or int(self._idx_to_gen[prev]) != gen:
+                break
+            chain.append(prev)
+            cur = prev
+        chain.reverse()
+        return chain
+
+    def _pack_sa_chain(self, chain, hist_len):
+        """One window: ``hist_len`` slots of concat(position, action).
+
+        Missing early slots repeat the oldest stored position with a zero action.
+        """
+        obs = self._buffer['obs']
+        acts = self._buffer['actions']
+        obs_dim = obs.shape[1]
+        feat_dim = obs_dim + acts.shape[1]
+        slots = np.zeros((hist_len, feat_dim), dtype=np.float32)
+        pad_obs = np.asarray(obs[chain[0]], dtype=np.float32)
+        n_pad = hist_len - len(chain)
+        for j in range(n_pad):
+            slots[j, :obs_dim] = pad_obs
+        for k, buf_i in enumerate(chain):
+            slots[n_pad + k, :obs_dim] = obs[buf_i]
+            slots[n_pad + k, obs_dim:] = acts[buf_i]
+        return slots
+
+    def _sa_history_batch(self, idx, hist_len):
+        """Current and next (state, action) windows for sampled transitions.
+
+        Current window ends at ``(s_t, a_t)``. Next window is that window
+        shifted by one step, ending at ``(s_{t+1}, a_{t+1})``.
+        """
+        if 'actions' not in self._buffer or 'next_obs' not in self._buffer or 'next_actions' not in self._buffer:
+            raise ValueError('sa history requires obs, actions, next_obs, and next_actions in the buffer.')
+        obs_dim = self._buffer['obs'].shape[1]
+        feat_dim = obs_dim + self._buffer['actions'].shape[1]
+        cur = np.empty((len(idx), hist_len * feat_dim), dtype=np.float32)
+        nxt = np.empty((len(idx), hist_len * feat_dim), dtype=np.float32)
+        next_obs = self._buffer['next_obs']
+        next_acts = self._buffer['next_actions']
+        for b, i in enumerate(idx):
+            slots = self._pack_sa_chain(self._history_chain(int(i), hist_len), hist_len)
+            cur[b] = slots.reshape(-1)
+            new_slot = np.concatenate([
+                np.asarray(next_obs[int(i)], dtype=np.float32),
+                np.asarray(next_acts[int(i)], dtype=np.float32),
+            ])
+            nxt_slots = np.concatenate([slots[1:], new_slot[None]], axis=0)
+            nxt[b] = nxt_slots.reshape(-1)
+        return cur, nxt
+
+    def _maybe_attach_sa_history(self, results, idx):
+        hist_len = int(getattr(self, 'sa_history_len', 1) or 1)
+        if hist_len <= 1:
+            return results
+        if self._pixel_dim is not None:
+            raise ValueError('sa history is not supported with pixel observations.')
+        phi_obs, phi_next = self._sa_history_batch(idx, hist_len)
+        results['phi_obs'] = phi_obs
+        results['phi_next_obs'] = phi_next
+        # Policy input is the same window with the not-yet-chosen action blanked.
+        from iod.sa_history import zero_latest_action
+        obs_dim = self._buffer['obs'].shape[1]
+        action_dim = self._buffer['actions'].shape[1]
+        results['policy_obs'] = zero_latest_action(phi_obs, hist_len, obs_dim, action_dim)
+        results['policy_next_obs'] = zero_latest_action(phi_next, hist_len, obs_dim, action_dim)
+        return results
 
     def _next_path_segments(self, n_indices):
         """Compute where the next path should be stored.
@@ -197,6 +418,9 @@ class PathBufferEx:
         self._first_idx_of_next_path = 0
         self._path_segments.clear()
         self._buffer.clear()
+        self._idx_to_prev[:] = -1
+        self._idx_to_gen[:] = -1
+        self._path_gen = 0
 
     @staticmethod
     def _get_path_length(path):

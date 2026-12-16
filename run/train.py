@@ -105,11 +105,11 @@ def make_env(args: argparse.Namespace, max_path_length: int) -> Any:
         Any: specified environmemt to use
     """
     if args.env == 'maze':
-        from envs.maze_env import MazeEnv
+        from envs.maze_env import MazeEnv, maze_obs_noise_kwargs_from_args
+        _maze_noise = maze_obs_noise_kwargs_from_args(args)
         env = MazeEnv(
             max_path_length=max_path_length,
             action_range=0.2,
-            add_noise_dim=bool(args.maze_add_noise_dim),
             num_noise_dims=args.num_noise_dims,
             noise_range=args.maze_noise_range,
             noise_distribution=args.maze_noise_distribution,
@@ -118,15 +118,20 @@ def make_env(args: argparse.Namespace, max_path_length: int) -> Any:
             noise_memory_std=args.maze_noise_memory_std,
             noise_incremental=bool(args.maze_noise_incremental),
             noise_increment_step=args.maze_noise_increment_step,
+            noise_pattern=bool(args.maze_noise_pattern),
+            noise_pattern_hold=args.maze_noise_pattern_hold,
+            noise_pattern_step=args.maze_noise_pattern_step,
+            noise_pattern_std=args.maze_noise_pattern_std,
             goal_reward= False,
+            **_maze_noise,
         )
-    elif args.env == 'maze_stochastic_action':
-        from envs.stochastic_action_maze_env import StochasticActionMazeEnv
-        env = StochasticActionMazeEnv(
+    elif args.env == 'maze_latent_scale':
+        from envs.maze_latent_scale_env import MazeLatentScaleEnv
+        from envs.maze_env import maze_obs_noise_kwargs_from_args
+        _maze_noise = maze_obs_noise_kwargs_from_args(args)
+        env = MazeLatentScaleEnv(
             max_path_length=max_path_length,
-            alpha=args.maze_action_alpha,
             action_range=0.2,
-            add_noise_dim=bool(args.maze_add_noise_dim),
             num_noise_dims=args.num_noise_dims,
             noise_range=args.maze_noise_range,
             noise_distribution=args.maze_noise_distribution,
@@ -134,6 +139,24 @@ def make_env(args: argparse.Namespace, max_path_length: int) -> Any:
             noise_memory=bool(args.maze_noise_memory),
             noise_memory_std=args.maze_noise_memory_std,
             goal_reward=False,
+            **_maze_noise,
+        )
+    elif args.env == 'maze_stochastic_action':
+        from envs.stochastic_action_maze_env import StochasticActionMazeEnv
+        from envs.maze_env import maze_obs_noise_kwargs_from_args
+        _maze_noise = maze_obs_noise_kwargs_from_args(args)
+        env = StochasticActionMazeEnv(
+            max_path_length=max_path_length,
+            alpha=args.maze_action_alpha,
+            action_range=0.2,
+            num_noise_dims=args.num_noise_dims,
+            noise_range=args.maze_noise_range,
+            noise_distribution=args.maze_noise_distribution,
+            noise_std=args.maze_noise_std,
+            noise_memory=bool(args.maze_noise_memory),
+            noise_memory_std=args.maze_noise_memory_std,
+            goal_reward=False,
+            **_maze_noise,
         )
     elif args.env == 'maze_dual_scale_z':
         from envs.maze_dual_scale_z_env import MazeDualScaleZEnv
@@ -352,6 +375,9 @@ def get_argparser():
         help='Maze eval only: expensive policy forward sweep for PolicyMean* metrics. '
              '-1=auto (on when policy is 8×2048), 0=off (faster), 1=force on.',
     )
+    parser.add_argument('--rep_start_epoch', type=int, default=0, help='METRA: number of optimization epochs that update only the policy before the trajectory encoder starts training.')
+    parser.add_argument('--log_policy_sensitivity', type=int, default=0, choices=[0, 1], help='METRA: each epoch, log mean |d pi/d state| and write policy_diagnostics.csv.')
+    parser.add_argument('--policy_noise_invariance_period', type=int, default=10, help='With --log_policy_sensitivity 1, recompute policy-mean noise invariance every this many epochs.')
     parser.add_argument('--model_master_nonlinearity', type=str, default=None, choices=['relu', 'tanh'])
     parser.add_argument('--sd_const_std', type=int, default=1)
     parser.add_argument('--sd_batch_norm', type=int, default=1, choices=[0, 1])
@@ -359,13 +385,28 @@ def get_argparser():
 
     # Environment
     parser.add_argument('--max_path_length', type=int, default=200, help="Specifies the maximum number of timesteps of a single rollout.")
-    parser.add_argument('--env', type=str, default='maze', choices=['maze', 'maze_stochastic_action', 'maze_dual_scale_z', 'maze_controlable_z',
+    parser.add_argument('--env', type=str, default='maze', choices=['maze', 'maze_stochastic_action', 'maze_latent_scale', 'maze_dual_scale_z', 'maze_controlable_z',
         # Exploration & goal reaching environments
         'ant', 'half_cheetah', 'dmc_quadruped', 'dmc_humanoid', 'kitchen', 'robobin_image',
         # Hierarchical control environments
         'ant_nav_prime', 'half_cheetah_hurdle', 'half_cheetah_goal', 'dmc_quadruped_goal', 'dmc_humanoid_goal'
     ])
-    parser.add_argument('--maze_add_noise_dim', type=int, default=0, choices=[0, 1], help='Set to 1 to append random noise observation dimensions in MazeEnv and AntEnv.')
+    parser.add_argument('--maze_add_noise_dim', type=int, default=0, choices=[0, 1], help='Legacy: set to 1 for extra-dim observation noise (same as --maze_obs_noise extra_dim when --maze_obs_noise is none). AntEnv still uses this flag only.')
+    parser.add_argument(
+        '--maze_obs_noise',
+        type=str,
+        default='none',
+        choices=['none', 'extra_dim', 'additive'],
+        help='Maze (and maze_stochastic_action): none | extra_dim (append noise channels) | '
+             'additive (i.i.d. Gaussian on observed x,y only; std --maze_additive_noise_std, default 3). '
+             'If none and --maze_add_noise_dim 1, extra_dim is used for backward compatibility.',
+    )
+    parser.add_argument(
+        '--maze_additive_noise_std',
+        type=float,
+        default=3.0,
+        help='Std of Gaussian noise added to observed (x, y) when --maze_obs_noise additive.',
+    )
     parser.add_argument('--num_noise_dims', type=int, default=1)
     parser.add_argument('--maze_noise_range', type=float, default=None, help='Optional range for the MazeEnv noise dimension; defaults to the action range when omitted (uniform noise only).')
     parser.add_argument('--maze_noise_distribution', type=str, default='gaussian', choices=['uniform', 'gaussian'], help='Distribution to sample the MazeEnv noise dimension from.')
@@ -374,7 +415,17 @@ def get_argparser():
     parser.add_argument('--maze_noise_memory_std', type=float, default=None, help='Standard deviation for noise perturbations when using memory mode. Defaults to 10%% of maze_noise_std if unset.')
     parser.add_argument('--maze_noise_incremental', type=int, default=0, choices=[0, 1], help='Maze only: with noise_memory=1, after N(0,maze_noise_std) init each step moves noise by ±maze_noise_increment_step (no Gaussian drift).')
     parser.add_argument('--maze_noise_increment_step', type=float, default=0.5, help='Maze only: step size when maze_noise_incremental=1.')
+    parser.add_argument('--maze_noise_pattern', type=int, default=0, choices=[0, 1], help='Maze only: with noise_memory=1, after the random init each step adds +maze_noise_pattern_step for maze_noise_pattern_hold steps, then −that step for the same hold, repeating, plus N(0, maze_noise_pattern_std) on every channel.')
+    parser.add_argument('--maze_noise_pattern_hold', type=int, default=10, help='Maze only: number of steps spent at +step and at −step in one cycle when maze_noise_pattern=1.')
+    parser.add_argument('--maze_noise_pattern_step', type=float, default=1.0, help='Maze only: deterministic increment size for the +/− pattern.')
+    parser.add_argument('--maze_noise_pattern_std', type=float, default=0.01, help='Maze only: std of the tiny Gaussian added on every pattern step.')
     parser.add_argument('--maze_action_alpha', type=float, default=0.7, help='Per-axis probability of applying the commanded increment in maze_stochastic_action (independent Bernoulli per a_x, a_y).')
+    parser.add_argument(
+        '--csf_hist_len', type=int, default=None,
+        help='CSF encoder window length. Each slot is (position, action at that position). '
+             '1 keeps phi(s). Default 10 on maze_latent_scale and 1 otherwise. '
+             'The policy still sees the raw observation.',
+    )
     # these two only for the maze_controlable_z env, they control the z action range and the memory behavior
     parser.add_argument('--maze_controlable_z_action_range_z', type=float, default=20.0, help='Action range for z dimension in maze_memoryless. Default 20.0 for memoryless mode, use 0.2 with z_has_memory for standard 3D maze.')
     parser.add_argument('--maze_controlable_z_has_memory', type=int, default=0, choices=[0, 1], help='Set to 1 to make z accumulate like x,y in maze_memoryless (standard 3D maze). Default 0 keeps z memoryless.')
@@ -438,6 +489,81 @@ def get_argparser():
 
     # METRA specific parameters
     parser.add_argument('--dual_reg', type=int, default=1, choices=[0, 1])
+    parser.add_argument(
+        '--temporal_crl', type=int, default=0, choices=[0, 1],
+        help='Maze only: train a separate temporal-distance model on the replay buffer and, at eval, '
+             'plot the PCA of its binary-cross-entropy gradient on five fixed skills.',
+    )
+    parser.add_argument('--temporal_crl_updates', type=int, default=10, help='Off-policy temporal-distance updates per collected batch.')
+    parser.add_argument('--temporal_crl_batch', type=int, default=256)
+    parser.add_argument('--temporal_crl_grad_samples', type=int, default=1024, help='Triples averaged into each eval gradient.')
+    parser.add_argument('--temporal_crl_lr', type=float, default=1e-3)
+    parser.add_argument('--temporal_crl_n_skills', type=int, default=5)
+    parser.add_argument(
+        '--future_crl', type=int, default=0, choices=[0, 1],
+        help='Maze only: train a CRL probe p(s_f | s, z) ~ exp(kappa(s,z) psi(s_f)) on replay (s, s_f ~ geometric, z), '
+             'and at every eval compare it with the MISL score on a skills x futures table '
+             '(natural noise, one shared noise, anchor noise different from the futures noise).',
+    )
+    parser.add_argument('--future_crl_updates', type=int, default=10, help='CRL updates per collected batch.')
+    parser.add_argument('--future_crl_batch', type=int, default=256)
+    parser.add_argument('--future_crl_lr', type=float, default=3e-4)
+    parser.add_argument('--future_crl_obs_scale', type=float, default=0.05, help='Multiplier on raw observations before the CRL MLPs.')
+    parser.add_argument('--future_crl_n_skills', type=int, default=10, help='Fixed skills in the eval table.')
+    parser.add_argument('--future_crl_n_future', type=int, default=10, help='Futures of the anchor sampled per skill.')
+    parser.add_argument('--future_crl_noise_gap', type=float, default=20.0, help='Min |noise_future - noise_anchor| in the different-noise scenario.')
+    parser.add_argument('--future_crl_noise_pool', type=int, default=3, help='Distinct noise values the futures share in the different-noise scenario.')
+    parser.add_argument(
+        '--onpolicy_policy', type=int, default=0, choices=[0, 1],
+        help='Keep METRA representation updates on the replay buffer, and train the policy with one '
+             'on-policy score-function step on the trajectories just collected.',
+    )
+    parser.add_argument('--onpolicy_entropy_coef', type=float, default=0.01)
+    parser.add_argument('--onpolicy_ppo_epochs', type=int, default=8, help='Clipped policy passes over the collected trajectories.')
+    parser.add_argument('--onpolicy_clip', type=float, default=0.2)
+    parser.add_argument('--onpolicy_minibatch', type=int, default=1024)
+    parser.add_argument('--onpolicy_max_grad_norm', type=float, default=0.0,
+                        help='Clip policy grad L2 norm per PPO minibatch step (0 = off).')
+    parser.add_argument('--onpolicy_z_baseline_kappa', type=float, default=0.0,
+                        help='If >0, replace the per-timestep mean baseline by a leave-one-out von Mises kernel '
+                             'average over trajectories with similar z (concentration kappa). Non-parametric.')
+    parser.add_argument('--onpolicy_group_size', type=int, default=1,
+                        help='G>1: sample traj_batch_size/G unique z, G stochastic trajectories each, with a '
+                             'leave-one-out per-z baseline (traj_batch_size must be divisible by G).')
+    parser.add_argument('--onpolicy_group_std', type=str, default='group', choices=['group', 'global'],
+                        help='Advantage scale when group_size>1: per-z group std (floored at 0.1*global) or global rms.')
+    parser.add_argument('--onpolicy_target_kl', type=float, default=0.0,
+                        help='Stop PPO passes early once full-batch KL(old||new) exceeds 1.5*target (0 = off).')
+    parser.add_argument(
+        '--gradfeat_csf', type=int, default=0, choices=[0, 1],
+        help='Gradient-feature CSF (needs --temporal_crl 1 --onpolicy_policy 1): represent each trajectory by a fixed random '
+             'projection of the temporal-distance probe gradient, train phi_x(x_tau) toward z (contrastive), and train the policy '
+             'on-policy with R(tau)=z^T phi_x(x_tau). Disables the METRA representation / SAC updates.',
+    )
+    parser.add_argument('--gradfeat_dim', type=int, default=64, help='Projected gradient dimension.')
+    parser.add_argument('--gradfeat_seed', type=int, default=12345, help='Seed of the fixed Gaussian projection.')
+    parser.add_argument('--gradfeat_grad_samples', type=int, default=256, help='Triples averaged into each trajectory gradient.')
+    parser.add_argument('--gradfeat_phi_updates', type=int, default=50,
+                        help='phi_x steps per epoch: each step samples trajs from the buffer and computes x immediately.')
+    parser.add_argument('--gradfeat_phi_batch', type=int, default=1024)
+    parser.add_argument('--gradfeat_phi_lr', type=float, default=3e-4)
+    parser.add_argument('--gradfeat_scale', type=float, default=8.0, help='Norm of phi_x(x) (output is L2-normalized then scaled).')
+    parser.add_argument('--gradfeat_buffer', type=int, default=200000, help='Ring buffer capacity in trajectories.')
+    parser.add_argument(
+        '--fast_sampler', type=int, default=0, choices=[0, 1],
+        help='Plain noise-free maze only: collect training trajectories with one batched on-device policy call '
+             'per step (iod/fast_maze_sampler.py) instead of 16 CPU workers stepping one env at a time. '
+             'Same dynamics and data format; ~10x faster sampling.',
+    )
+    parser.add_argument(
+        '--temporal_crl_freeze', type=int, default=0, choices=[0, 1],
+        help='If 1, keep the temporal-distance CRL probe at its init weights (no train_from_buffer). '
+             'Useful with --gradfeat_csf 1 to study gradient features of a fixed network.',
+    )
+    parser.add_argument(
+        '--ortho_reg_coef', type=float, default=0.0,
+        help='Weight on the phi orthonormality penalty added to the encoder loss.',
+    )
     parser.add_argument('--dual_lam', type=float, default=30)
     parser.add_argument('--dual_slack', type=float, default=1e-3)
     parser.add_argument('--dual_dist', type=str, default='one', choices=['l2', 's2_from_s', 'one'])
@@ -453,6 +579,23 @@ def get_argparser():
     parser.add_argument('--sample_new_z', type=int, default=0, choices=[0, 1])
     parser.add_argument('--num_negative_z', type=int, default=256)
     parser.add_argument('--infonce_lam', type=float, default=1.0)
+    parser.add_argument(
+        '--geo_diff_from_s0',
+        type=int,
+        default=0,
+        choices=[0, 1],
+        help='InfoNCE/φ only: uniformly sample a traj, use s0 and geometrically-sampled s_T '
+             'so Δφ = φ(s_T)−φ(s0). SF/policy still use consecutive (s, s′).',
+    )
+    parser.add_argument(
+        '--geo_diff_from_s',
+        type=int,
+        default=0,
+        choices=[0, 1],
+        help='InfoNCE/φ only: uniformly sample a traj, sample s uniformly on it, then s_f '
+             'geometrically ahead of s so Δφ = φ(s_f)−φ(s). Mutually exclusive with '
+             '--geo_diff_from_s0. SF/policy still use consecutive (s, s′).',
+    )
 
     # DIAYN specific parameters
     parser.add_argument('--diayn_include_baseline', type=int, default=0, choices=[0, 1])
@@ -475,6 +618,10 @@ def get_argparser():
     parser.add_argument('--downstream_reward_type', type=str, default='esparse')
     parser.add_argument('--downstream_num_goal_steps', type=int, default=50)
     parser.add_argument('--policy_type', type=str, default='gaussian', choices=['gaussian', 'categorical'])
+    parser.add_argument('--policy_min_std', type=float, default=None,
+                        help='Optional floor on the Gaussian policy std (pre-tanh). Default: library default (1e-6).')
+    parser.add_argument('--policy_max_std', type=float, default=None,
+                        help='Optional cap on the Gaussian policy std (pre-tanh). Default: exp(2).')
 
     # CIC specific parameters
     parser.add_argument('--cic_temp', type=float, default=0.5)
@@ -513,6 +660,17 @@ def _namespace_to_json_dict(ns: argparse.Namespace) -> dict:
 
 
 args = get_argparser().parse_args()
+if args.csf_hist_len is None:
+    args.csf_hist_len = 10 if args.env == 'maze_latent_scale' else 1
+if int(args.csf_hist_len) < 1:
+    raise ValueError('--csf_hist_len must be at least 1.')
+if args.fast_sampler:
+    # The batched sampler integrates state += scaled action; refuse anything it does not model.
+    _maze_noise_on = args.maze_obs_noise != 'none' or bool(args.maze_add_noise_dim)
+    if args.env != 'maze' or _maze_noise_on or int(args.csf_hist_len) != 1 or args.policy_type != 'gaussian' \
+            or args.cp_path is not None or args.normalizer_type != 'off':
+        raise ValueError('--fast_sampler 1 supports only the plain noise-free --env maze with a gaussian policy, '
+                         'csf_hist_len 1, no child policy and --normalizer_type off.')
 g_start_time = int(datetime.datetime.now().timestamp())
 
 @wrap_experiment(log_dir=get_log_dir(args, g_start_time, EXP_DIR), name=get_exp_name(args, g_start_time)[0])
@@ -636,13 +794,19 @@ def run(ctxt=None):
     else:
         module_cls = GaussianMLPTwoHeadedModuleEx
         module_kwargs.update(dict(
-            max_std=np.exp(2.),
+            max_std=(np.exp(2.) if args.policy_max_std is None else args.policy_max_std),
             normal_distribution_cls=TanhNormal,
             output_w_init=functools.partial(xavier_normal_ex, gain=1.),
             init_std=1.,
         ))
+        if args.policy_min_std is not None:
+            module_kwargs.update(min_std=args.policy_min_std)
 
     policy_q_input_dim = module_obs_dim + args.dim_option
+    if int(args.csf_hist_len) > 1 and args.algo in ('metra', 'metra_sf'):
+        # Policy and successor features see the same (position, action) window as the encoder.
+        # The newest action slot is zero at decision time.
+        policy_q_input_dim = int(args.csf_hist_len) * (obs_dim + action_dim) + args.dim_option
 
     if args.algo in ['sac', 'ppo']:
         policy_q_input_dim = module_obs_dim
@@ -657,6 +821,8 @@ def run(ctxt=None):
 
     policy_kwargs['module'] = policy_module
     option_policy = PolicyEx(**policy_kwargs)
+    option_policy.policy_hist_len = int(args.csf_hist_len) if args.algo in ('metra', 'metra_sf') else 1
+    option_policy.policy_action_dim = action_dim
     
     # DEBUG: Print action space info
     print("\n" + "=" * 80)
@@ -673,8 +839,13 @@ def run(ctxt=None):
     # ************************
     ## if DIAYN, output logits for each skill. If METRA, output skill embedding (d dimensional)
     output_dim = args.dim_option
-    ## gets the state as the input
-    traj_encoder_obs_dim = module_obs_dim
+    ## State input, or a window of (position, action) pairs when csf_hist_len > 1.
+    if int(args.csf_hist_len) > 1:
+        if args.algo not in ('metra', 'metra_sf'):
+            raise ValueError('--csf_hist_len > 1 is only supported for metra and metra_sf.')
+        traj_encoder_obs_dim = int(args.csf_hist_len) * (obs_dim + action_dim)
+    else:
+        traj_encoder_obs_dim = module_obs_dim
     module_cls, module_kwargs = get_gaussian_module_construction(
         args,
         hidden_sizes=traj_encoder_dims,
@@ -925,9 +1096,10 @@ def run(ctxt=None):
     # This is for the parametrization ablation, where we use the encoding f(s, s')^T z
     f_encoder = None
     if args.metra_mlp_rep:
+        f_rep_dim = int(args.csf_hist_len) * (obs_dim + action_dim) if int(args.csf_hist_len) > 1 else obs_dim
         f_encoder = ContinuousMLPQFunctionEx(
-            obs_dim=obs_dim,
-            action_dim=obs_dim,
+            obs_dim=f_rep_dim,
+            action_dim=f_rep_dim,
             hidden_sizes=master_dims,
             hidden_nonlinearity=nonlinearity or torch.relu,
             output_dim=args.dim_option,
@@ -979,7 +1151,7 @@ def run(ctxt=None):
         trans_optimization_epochs=args.trans_optimization_epochs,
         discount=args.sac_discount,
         discrete=args.discrete,
-        unit_length=args.unit_length
+        unit_length=args.unit_length,
     )
 
     skill_common_args = dict(
@@ -1022,6 +1194,52 @@ def run(ctxt=None):
             num_zero_shot_goals=args.num_zero_shot_goals,
             tree_prior=args.tree_prior,
             log_policy_mean_noise_invariance=log_policy_mean_noise_invariance,
+            geo_diff_from_s0=bool(args.geo_diff_from_s0),
+            geo_diff_from_s=bool(args.geo_diff_from_s),
+            csf_hist_len=int(args.csf_hist_len),
+            csf_action_dim=action_dim,
+            ortho_reg_coef=args.ortho_reg_coef,
+            rep_start_epoch=args.rep_start_epoch,
+            log_policy_sensitivity=bool(args.log_policy_sensitivity),
+            policy_noise_invariance_period=args.policy_noise_invariance_period,
+            temporal_crl=bool(args.temporal_crl),
+            temporal_crl_updates=args.temporal_crl_updates,
+            temporal_crl_batch=args.temporal_crl_batch,
+            temporal_crl_grad_samples=args.temporal_crl_grad_samples,
+            temporal_crl_lr=args.temporal_crl_lr,
+            temporal_crl_n_skills=args.temporal_crl_n_skills,
+            temporal_crl_freeze=bool(args.temporal_crl_freeze),
+            future_crl=bool(args.future_crl),
+            future_crl_updates=args.future_crl_updates,
+            future_crl_batch=args.future_crl_batch,
+            future_crl_lr=args.future_crl_lr,
+            future_crl_obs_scale=args.future_crl_obs_scale,
+            future_crl_n_skills=args.future_crl_n_skills,
+            future_crl_n_future=args.future_crl_n_future,
+            future_crl_noise_gap=args.future_crl_noise_gap,
+            future_crl_noise_pool=args.future_crl_noise_pool,
+            fast_sampler=bool(args.fast_sampler),
+            onpolicy_policy=bool(args.onpolicy_policy),
+            onpolicy_entropy_coef=args.onpolicy_entropy_coef,
+            onpolicy_ppo_epochs=args.onpolicy_ppo_epochs,
+            onpolicy_clip=args.onpolicy_clip,
+            onpolicy_minibatch=args.onpolicy_minibatch,
+            onpolicy_max_grad_norm=args.onpolicy_max_grad_norm,
+            onpolicy_target_kl=args.onpolicy_target_kl,
+            onpolicy_z_baseline_kappa=args.onpolicy_z_baseline_kappa,
+            onpolicy_group_size=args.onpolicy_group_size,
+            onpolicy_group_std=args.onpolicy_group_std,
+            gradfeat_csf=bool(args.gradfeat_csf),
+            gradfeat_config=dict(
+                proj_dim=args.gradfeat_dim,
+                proj_seed=args.gradfeat_seed,
+                grad_samples=args.gradfeat_grad_samples,
+                updates=args.gradfeat_phi_updates,
+                batch=args.gradfeat_phi_batch,
+                lr=args.gradfeat_phi_lr,
+                scale=args.gradfeat_scale,
+                buffer_size=args.gradfeat_buffer,
+            ),
         )
         skill_common_args.update(
             inner=args.inner,
@@ -1055,6 +1273,10 @@ def run(ctxt=None):
             diayn_include_baseline=args.diayn_include_baseline,
             uniform_z=args.uniform_z,
             num_zero_shot_goals=args.num_zero_shot_goals,
+            geo_diff_from_s0=bool(args.geo_diff_from_s0),
+            geo_diff_from_s=bool(args.geo_diff_from_s),
+            csf_hist_len=int(args.csf_hist_len),
+            csf_action_dim=action_dim,
         )
         skill_common_args.update(
             inner=args.inner,

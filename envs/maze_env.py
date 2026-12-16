@@ -4,6 +4,41 @@ import numpy as np
 from gym.utils import seeding
 
 
+def maze_obs_noise_kwargs_from_args(args) -> dict:
+    """Map CLI maze observation noise flags to :class:`MazeEnv` constructor kwargs.
+
+    ``--maze_obs_noise`` selects the regime. If it is ``none`` (default) and
+    ``--maze_add_noise_dim 1`` is set, ``extra_dim`` is assumed for backward compatibility.
+    """
+    mode = getattr(args, 'maze_obs_noise', 'none')
+    if mode == 'none' and getattr(args, 'maze_add_noise_dim', 0):
+        mode = 'extra_dim'
+    if mode == 'none':
+        return {
+            'add_noise_dim': False,
+            'additive_obs_noise': False,
+            'additive_obs_noise_std': float(getattr(args, 'maze_additive_noise_std', 3.0)),
+        }
+    if mode == 'extra_dim':
+        return {
+            'add_noise_dim': True,
+            'additive_obs_noise': False,
+            'additive_obs_noise_std': float(getattr(args, 'maze_additive_noise_std', 3.0)),
+        }
+    if mode == 'additive':
+        if getattr(args, 'maze_add_noise_dim', 0):
+            raise ValueError(
+                '--maze_obs_noise additive cannot be used with --maze_add_noise_dim 1 '
+                '(use extra_dim or turn off maze_add_noise_dim).'
+            )
+        return {
+            'add_noise_dim': False,
+            'additive_obs_noise': True,
+            'additive_obs_noise_std': float(getattr(args, 'maze_additive_noise_std', 3.0)),
+        }
+    raise ValueError(f'Unknown maze_obs_noise mode: {mode!r}')
+
+
 class MazeEnv(gym.Env):
     def __init__(
             self,
@@ -18,10 +53,28 @@ class MazeEnv(gym.Env):
             noise_memory_std=None,
             noise_incremental=False,
             noise_increment_step=0.5,
+            noise_pattern=False,
+            noise_pattern_hold=10,
+            noise_pattern_step=1.0,
+            noise_pattern_std=0.01,
+            additive_obs_noise=False,
+            additive_obs_noise_std=3.0,
             goal_reward=True,
             goal_position=None,
     ):
         self.max_path_length = max_path_length
+        self._additive_obs_noise = bool(additive_obs_noise)
+        self._additive_obs_std = float(additive_obs_noise_std)
+        self._additive_noise_state = None
+        if self._additive_obs_noise and add_noise_dim:
+            raise ValueError(
+                'MazeEnv: additive_obs_noise and add_noise_dim cannot both be enabled '
+                '(choose observation noise on (x, y) or extra dimensions, not both).'
+            )
+        if self._additive_obs_noise and self._additive_obs_std <= 0:
+            raise ValueError('additive_obs_noise_std must be positive when additive_obs_noise is True.')
+        if self._additive_obs_noise and noise_incremental:
+            raise ValueError('noise_incremental is only supported with add_noise_dim + noise_memory, not additive_obs_noise.')
         self._noise_enabled = add_noise_dim
         self._num_noise_dims = num_noise_dims if add_noise_dim else 0
         self._goal_reward = goal_reward
@@ -31,18 +84,32 @@ class MazeEnv(gym.Env):
         self._noise_memory_std = noise_memory_std
         self._noise_incremental = bool(noise_incremental)
         self._noise_increment_step = float(noise_increment_step)
+        self._noise_pattern = bool(noise_pattern)
+        self._noise_pattern_hold = int(noise_pattern_hold)
+        self._noise_pattern_step = float(noise_pattern_step)
+        self._noise_pattern_std = float(noise_pattern_std)
+        self._noise_pattern_t = 0
         if self._noise_incremental:
             if not self._noise_memory:
                 raise ValueError('noise_incremental requires noise_memory=True (temporally correlated noise).')
             if self._noise_increment_step <= 0:
                 raise ValueError('noise_increment_step must be positive.')
+        if self._noise_pattern:
+            if not self._noise_memory or not self._noise_enabled:
+                raise ValueError('noise_pattern requires add_noise_dim and noise_memory=True.')
+            if self._noise_incremental:
+                raise ValueError('noise_pattern cannot be combined with noise_incremental.')
+            if self._noise_pattern_hold < 1:
+                raise ValueError('noise_pattern_hold must be at least 1.')
+            if self._noise_pattern_std < 0:
+                raise ValueError('noise_pattern_std must be non-negative.')
         self._noise_range = None
         self._noise_low = None
         self._noise_high = None
         self._noise_std = None
         self._current_noise = None
 
-        obs_shape = 2 + self._num_noise_dims
+        obs_shape = 2 if self._additive_obs_noise else (2 + self._num_noise_dims)
         if self._noise_enabled:
             if self._noise_distribution not in ('uniform', 'gaussian'):
                 raise ValueError('noise_distribution must be either "uniform" or "gaussian".')
@@ -78,6 +145,8 @@ class MazeEnv(gym.Env):
         self._cur_step = 0
         self._state = np.zeros(2, dtype=np.float32)
         self._current_noise = None
+        self._noise_pattern_t = 0
+        self._additive_noise_state = None
         observation = self._create_observation(self._state)
         self._last_observation = observation
         return observation
@@ -85,7 +154,8 @@ class MazeEnv(gym.Env):
     def step(self, action, render=False, **kwargs):
         action = np.asarray(action, dtype=np.float32)
         state_before = self._state.copy()
-        obsbefore = self._last_observation if self._noise_enabled else state_before.copy()
+        use_noisy_obs_for_info = self._noise_enabled or self._additive_obs_noise
+        obsbefore = self._last_observation if use_noisy_obs_for_info else state_before.copy()
         self._cur_step += 1
         self._total_steps += 1
         self._state = self._state + action
@@ -130,9 +200,54 @@ class MazeEnv(gym.Env):
         return [seed]
 
     def _create_observation(self, state):
+        if self._additive_obs_noise:
+            state_f = state.astype(np.float32)
+            if self._noise_memory:
+                if self._additive_noise_state is None:
+                    self._additive_noise_state = np.zeros(2, dtype=np.float32)
+                    for j in range(2):
+                        self._additive_noise_state[j] = self._np_random.normal(
+                            loc=0.0, scale=self._additive_obs_std
+                        ).astype(np.float32)
+                else:
+                    perturbation_scale = (
+                        self._noise_memory_std
+                        if self._noise_memory_std is not None
+                        else (self._additive_obs_std * 0.5)
+                    )
+                    self._additive_noise_state = self._additive_noise_state + self._np_random.normal(
+                        loc=0.0, scale=perturbation_scale, size=2
+                    ).astype(np.float32)
+                return state_f + self._additive_noise_state
+            noise_xy = self._np_random.normal(loc=0.0, scale=self._additive_obs_std, size=2).astype(
+                np.float32
+            )
+            return state_f + noise_xy
+
         if not self._noise_enabled:
             return state.astype(np.float32)
         
+        # Square drift: random init, then +step for `hold` steps, −step for `hold` steps, plus tiny noise.
+        if self._noise_memory and self._noise_pattern:
+            if self._current_noise is None:
+                self._current_noise = np.zeros(self._num_noise_dims, dtype=np.float32)
+                for j in range(self._num_noise_dims):
+                    if self._noise_distribution == 'uniform':
+                        self._current_noise[j] = self._np_random.uniform(self._noise_low, self._noise_high)
+                    else:
+                        self._current_noise[j] = self._np_random.normal(loc=0.0, scale=self._noise_std)
+                self._noise_pattern_t = 0
+            else:
+                cycle = 2 * self._noise_pattern_hold
+                phase = self._noise_pattern_t % cycle
+                direction = self._noise_pattern_step if phase < self._noise_pattern_hold else -self._noise_pattern_step
+                tiny = self._np_random.normal(
+                    loc=0.0, scale=self._noise_pattern_std, size=self._num_noise_dims
+                ).astype(np.float32)
+                self._current_noise = self._current_noise + np.float32(direction) + tiny
+                self._noise_pattern_t += 1
+            return np.concatenate([state.astype(np.float32), self._current_noise.astype(np.float32)])
+
         # Generate independent noise for each noise dimension
         noise_values = []
         

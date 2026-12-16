@@ -1207,7 +1207,8 @@ def compute_metra_rewards(
     discrete: bool = False,
     dim_option: int = None,
     metra_mlp_rep: bool = False,
-    f_encoder = None
+    f_encoder = None,
+    csf_hist_len: int = 1,
 ) -> Dict[str, Any]:
     """Compute intrinsic rewards for evaluation trajectories.
     
@@ -1257,7 +1258,13 @@ def compute_metra_rewards(
         
         # Compute representations and rewards based on algorithm
         with torch.no_grad():
-            obs_tensor = torch.from_numpy(observations).float().to(device)
+            if int(csf_hist_len) > 1:
+                from iod.sa_history import sa_windows
+                actions = np.asarray(traj['actions'], dtype=np.float32)
+                encoder_in = sa_windows(observations, actions, int(csf_hist_len))
+            else:
+                encoder_in = np.asarray(observations, dtype=np.float32)
+            obs_tensor = torch.from_numpy(encoder_in).float().to(device)
             
             if inner:
                 # METRA PATH

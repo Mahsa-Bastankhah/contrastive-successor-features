@@ -64,6 +64,29 @@ class OptionWorker(DefaultWorker):
             attr_dict[key] = functools.reduce(getattr, [self] + key.split('.'))
         return attr_dict
 
+    def _policy_observation(self, obs):
+        """Raw observation, or the (position, action) window when history is on."""
+        hist_len = int(getattr(self.agent, 'policy_hist_len', 1) or 1)
+        if hist_len <= 1:
+            return obs
+        from iod.sa_history import policy_window
+        return policy_window(
+            getattr(self, '_hist_obs', []),
+            getattr(self, '_hist_act', []),
+            obs,
+            hist_len,
+            int(self.agent.policy_action_dim),
+        )
+
+    def _remember_policy_step(self, obs, action):
+        if int(getattr(self.agent, 'policy_hist_len', 1) or 1) <= 1:
+            return
+        if not hasattr(self, '_hist_obs'):
+            self._hist_obs = []
+            self._hist_act = []
+        self._hist_obs.append(np.asarray(obs, dtype=np.float32).copy())
+        self._hist_act.append(np.asarray(action, dtype=np.float32).reshape(-1).copy())
+
     def start_rollout(self):
         """Begin a new rollout."""
         #print(f"[OptionWorker DEBUG] Starting NEW ROLLOUT (start_rollout called)")
@@ -93,6 +116,8 @@ class OptionWorker(DefaultWorker):
             self._cur_extra_keys = set()
 
         self.agent.reset()
+        self._hist_obs = []
+        self._hist_act = []
 
     def step_rollout(self):
         """Take a single time-step in the current rollout.
@@ -110,7 +135,7 @@ class OptionWorker(DefaultWorker):
                 cur_extra_key = None
 
             if cur_extra_key is None:
-                agent_input = self._prev_obs
+                agent_input = self._policy_observation(self._prev_obs)
             else:
                 if isinstance(self._cur_extras[self._cur_extra_idx][cur_extra_key], list):
                     cur_extra = self._cur_extras[self._cur_extra_idx][cur_extra_key][self._path_length]
@@ -121,7 +146,7 @@ class OptionWorker(DefaultWorker):
                     cur_extra = self._cur_extras[self._cur_extra_idx][cur_extra_key]
 
                 agent_input = get_np_concat_obs(
-                    self._prev_obs, cur_extra,
+                    self._policy_observation(self._prev_obs), cur_extra,
                 )
                 self._prev_extra = cur_extra
 
@@ -129,6 +154,7 @@ class OptionWorker(DefaultWorker):
                 self.agent._force_use_mode_actions = self._deterministic_policy
 
             a, agent_info = self.agent.get_action(agent_input)
+            self._remember_policy_step(self._prev_obs, a)
 
             if self._render:
                 next_o, r, d, env_info = self.env.step(a, render=self._render)

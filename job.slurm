@@ -3,7 +3,7 @@
 #SBATCH --cpus-per-task=1
 #SBATCH --mem-per-cpu=8G
 #SBATCH --gres=gpu:1
-#SBATCH --time=12:00:00
+#SBATCH --time=5:00:00
 
 set -euo pipefail
 module purge
@@ -39,7 +39,7 @@ cd /n/fs/mislresearch/contrastive-successor-features
 
 
 # Configs
-job_name=metra_maze
+job_name=csf_maze_geo_s0_pattern
 seed=25
 
 
@@ -56,16 +56,26 @@ $PY -u -m run.train --run_group $job_name \
                         --n_epochs_per_eval 100 \
                         --n_epochs_per_save 10000 \
                         --sac_max_buffer_size 1000000 \
-                        --algo metra \
+                        --algo metra_sf \
                         --discrete 0 \
+                        --unit_length 0 \
                         --dim_option 2 \
                         --eval_goal_metrics 1 \
                         --goal_range 50 \
                         --turn_off_dones 1 \
+                        --sample_new_z 1 \
+                        --num_negative_z 256 \
+                        --log_sum_exp 1 \
+                        --infonce_lam 5.0 \
+                        --geo_diff_from_s0 1 \
                         --maze_add_noise_dim 1 \
                         --num_noise_dims 5 \
                         --maze_noise_memory 1 \
                         --maze_noise_std 20 \
+                        --maze_noise_pattern 1 \
+                        --maze_noise_pattern_hold 10 \
+                        --maze_noise_pattern_step 1 \
+                        --maze_noise_pattern_std 0.01 \
 
 
 # ## Diayn maze discrete skill embedding

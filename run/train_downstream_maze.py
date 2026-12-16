@@ -351,7 +351,10 @@ class SACWithEncoding(SAC):
 #     return env
 
 def make_maze_env(max_path_length: int, action_range: float = 0.2,
-                  add_noise_dim: bool = False, num_noise_dims: int = 1,
+                  add_noise_dim: bool = False,
+                  additive_obs_noise: bool = False,
+                  additive_obs_noise_std: float = 3.0,
+                  num_noise_dims: int = 1,
                   noise_range: float = None, noise_distribution: str = 'gaussian',
                   noise_std: float = None, noise_memory: bool = False,
                   noise_memory_std: float = None) -> any:
@@ -360,6 +363,8 @@ def make_maze_env(max_path_length: int, action_range: float = 0.2,
         max_path_length=max_path_length,
         action_range=action_range,
         add_noise_dim=add_noise_dim,
+        additive_obs_noise=additive_obs_noise,
+        additive_obs_noise_std=additive_obs_noise_std,
         num_noise_dims=num_noise_dims,
         noise_range=noise_range,
         noise_distribution=noise_distribution,
@@ -436,6 +441,14 @@ def get_argparser():
     
     # Environment noise (MazeEnv)
     parser.add_argument('--maze_add_noise_dim', type=int, default=0, choices=[0, 1])
+    parser.add_argument(
+        '--maze_obs_noise',
+        type=str,
+        default='none',
+        choices=['none', 'extra_dim', 'additive'],
+        help='See envs.maze_env.maze_obs_noise_kwargs_from_args; legacy: maze_add_noise_dim=1 implies extra_dim when none.',
+    )
+    parser.add_argument('--maze_additive_noise_std', type=float, default=3.0)
     parser.add_argument('--num_noise_dims', type=int, default=1)
     parser.add_argument('--maze_noise_range', type=float, default=None)
     parser.add_argument('--maze_noise_distribution', type=str, default='gaussian', choices=['uniform', 'gaussian'])
@@ -465,17 +478,20 @@ def run(ctxt=None):
     runner = OptionLocalRunner(ctxt)
 
     max_path_length = args.max_path_length
+    from envs.maze_env import maze_obs_noise_kwargs_from_args
+
+    _mn = maze_obs_noise_kwargs_from_args(args)
     contextualized_make_env = functools.partial(
         make_maze_env,
         max_path_length=max_path_length,
         action_range=args.action_range,
-        add_noise_dim=bool(args.maze_add_noise_dim),
         num_noise_dims=args.num_noise_dims,
         noise_range=args.maze_noise_range,
         noise_distribution=args.maze_noise_distribution,
         noise_std=args.maze_noise_std,
         noise_memory=bool(args.maze_noise_memory),
         noise_memory_std=args.maze_noise_memory_std,
+        **_mn,
     )
     env = contextualized_make_env()
 

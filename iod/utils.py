@@ -32,8 +32,13 @@ def get_exp_name(args: argparse.Namespace, g_start_time: int):
 
     exp_name += '_' + args.env
     
-    # Add noise dimension suffix if enabled
-    if hasattr(args, 'maze_add_noise_dim') and args.maze_add_noise_dim:
+    # Maze observation noise (extra dims or additive on x,y)
+    _maze_noisy = False
+    if hasattr(args, 'maze_obs_noise') and getattr(args, 'maze_obs_noise', 'none') in ('extra_dim', 'additive'):
+        _maze_noisy = True
+    elif hasattr(args, 'maze_add_noise_dim') and args.maze_add_noise_dim:
+        _maze_noisy = True
+    if _maze_noisy:
         exp_name += '_noisy_env'
     
     exp_name += '_' + args.algo
@@ -55,7 +60,12 @@ def get_log_dir(args: argparse.Namespace, g_start_time: int, EXP_DIR: str) -> An
     assert len(exp_name) <= os.pathconf('/', 'PC_NAME_MAX')
     # Resolve symlinks to prevent runs from crashing in case of home nfs crashing.
     run_group = args.run_group
-    if hasattr(args, 'maze_add_noise_dim') and args.maze_add_noise_dim:
+    _maze_noisy = False
+    if hasattr(args, 'maze_obs_noise') and getattr(args, 'maze_obs_noise', 'none') in ('extra_dim', 'additive'):
+        _maze_noisy = True
+    elif hasattr(args, 'maze_add_noise_dim') and args.maze_add_noise_dim:
+        _maze_noisy = True
+    if _maze_noisy:
         run_group += '_noisy_env'
     log_dir = os.path.realpath(os.path.join(EXP_DIR, run_group, exp_name))
     assert not os.path.exists(log_dir), f'The following path already exists: {log_dir}'

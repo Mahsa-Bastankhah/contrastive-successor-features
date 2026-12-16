@@ -31,14 +31,15 @@ class MetraSf(METRA):
         for _ in range(self._trans_optimization_epochs):
             train_store = {}
 
-            # Sample mini batch
+            # Sample mini batch (consecutive transitions for SF / policy)
             if self.replay_buffer is None:
                 mini_batch = self._get_mini_tensors(epoch_data)
             else:
                 mini_batch = self._sample_replay_buffer()
 
-            # Update trajectory encoder
-            self._optimize_te(train_store, mini_batch)
+            # Update trajectory encoder (optionally on geo (s0, s_T) pairs)
+            te_batch = self._te_batch_with_geo_s0(mini_batch)
+            self._optimize_te(train_store, te_batch)
 
             # Update successor features
             self._optimize_sf(train_store, mini_batch)
@@ -74,8 +75,9 @@ class MetraSf(METRA):
             train_store (Dict): train store
             mini_batch (Dict): mini batch data
         """
-        # Concatenate observations and options
-        states = self._get_concat_obs(self.option_policy.process_observations(mini_batch['obs']), mini_batch['options'])
+        # Concatenate observations and options. policy_obs is the history window when enabled.
+        policy_obs = mini_batch['policy_obs'] if 'policy_obs' in mini_batch else mini_batch['obs']
+        states = self._get_concat_obs(self.option_policy.process_observations(policy_obs), mini_batch['options'])
 
         # Sample actions from the policy
         action_dists, *_ = self.option_policy(states)
@@ -139,14 +141,18 @@ class MetraSf(METRA):
         dones = mini_batch['dones']
         assert torch.allclose(options, next_options)
 
-        # Concatenate observations and options
-        processed_cat_obs = self._get_concat_obs(self.option_policy.process_observations(obs), options)
-        next_processed_cat_obs = self._get_concat_obs(self.option_policy.process_observations(next_obs),
+        # Policy and successor features see the history; the newest action slot is blank.
+        policy_obs = mini_batch['policy_obs'] if 'policy_obs' in mini_batch else obs
+        policy_next_obs = mini_batch['policy_next_obs'] if 'policy_next_obs' in mini_batch else next_obs
+        processed_cat_obs = self._get_concat_obs(self.option_policy.process_observations(policy_obs), options)
+        next_processed_cat_obs = self._get_concat_obs(self.option_policy.process_observations(policy_next_obs),
                                                       next_options)
 
-        # Compute observation representations
-        cur_repr = self.traj_encoder(obs).mean
-        next_repr = self.traj_encoder(next_obs).mean
+        # Compute observation representations. phi_* is the (s, a) history window when enabled.
+        phi_obs = mini_batch['phi_obs'] if 'phi_obs' in mini_batch else obs
+        phi_next_obs = mini_batch['phi_next_obs'] if 'phi_next_obs' in mini_batch else next_obs
+        cur_repr = self.traj_encoder(phi_obs).mean
+        next_repr = self.traj_encoder(phi_next_obs).mean
 
         # Compute successor features
         sf1_pred = self.qf1(processed_cat_obs, actions)
@@ -177,7 +183,7 @@ class MetraSf(METRA):
             
             # Compute successor feature targets
             if self.metra_mlp_rep:
-                sf_target = self.f_encoder(mini_batch['obs'], mini_batch['next_obs']) + self.discount * (1. - dones[:, None]) * target_next_sf
+                sf_target = self.f_encoder(phi_obs, phi_next_obs) + self.discount * (1. - dones[:, None]) * target_next_sf
             elif self.no_diff_in_rep:
                 sf_target = cur_repr + self.discount * (1. - dones[:, None]) * target_next_sf
             else:

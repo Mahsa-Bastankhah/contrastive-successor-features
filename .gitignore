@@ -165,3 +165,8 @@ ipynbs
 /images
 *.png
 *.pdf
+# outputs / data
+sf_plots/
+*.mp4
+*.npz
+*.pt

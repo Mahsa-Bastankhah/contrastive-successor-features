@@ -138,6 +138,11 @@ class IOD(RLAlgorithm):
         with MeasureAndAccTime(time_training):
             tensors = self._train_once_inner(data)
 
+        diag = {}
+        recorder = getattr(self, 'record_policy_diagnostics', None)
+        if recorder is not None:
+            diag = recorder(runner) or {}
+
         performence = log_performance_ex(
             itr,
             TrajectoryBatch.from_trajectory_list(self._env_spec, paths),
@@ -168,6 +173,10 @@ class IOD(RLAlgorithm):
                         total_norm = compute_total_norm(module.parameters())
                         _record_scalar(f'TotalGradNorm{key.replace("_", " ").title().replace(" ", "")}', total_norm.item())
                 for k, v in extra_scalar_metrics.items():
+                    _record_scalar(k, v)
+                for k, v in diag.items():
+                    if v is None or (isinstance(v, float) and np.isnan(v)):
+                        continue
                     _record_scalar(k, v)
                 _record_scalar('TimeComputingMetrics', time_computing_metrics[0])
                 _record_scalar('TimeTraining', time_training[0])
@@ -299,6 +308,11 @@ class IOD(RLAlgorithm):
                 data['ori_obs'].append(path['env_infos']['ori_obs'])
             if 'next_ori_obs' in path['env_infos']:
                 data['next_ori_obs'].append(path['env_infos']['next_ori_obs'])
+            if 'motion_scale' in path['env_infos']:
+                scale = np.asarray(path['env_infos']['motion_scale'], dtype=np.float32)
+                if scale.ndim == 1:
+                    scale = scale[:, None]
+                data['motion_scale'].append(scale)
             # data['final_obs'].append(path['next_observations'][-1, ...])
             # data['initial_obs'].append(path['observations'][0, ...])
             if 'pre_tanh_value' in path['agent_infos']:
